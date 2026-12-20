@@ -34,6 +34,18 @@ _Avoid_: LevelFile, MapFile, SceneGraph
 An asset loader that strips raw external formats (Aseprite JSON, Wavefront OBJ, MagicaVoxel `.vox`, glTF 2.0) into engine-ready geometry, flipbooks, or textures.
 _Avoid_: Importer, Converter
 
+**Spool**:
+A bounded chronological record of simulation snapshots and inputs attached to a Loom, enabling time-scrubbing and live branching.
+_Avoid_: ReplayBuffer, UndoStack, HistoryCache
+
+**Unweave**:
+Stepping backward along a Spool to inspect an earlier frame's Warp threads and Strands without destroying the session.
+_Avoid_: Rewind, Rollback, TimeTravel
+
+**Reweave**:
+Resuming forward simulation from an Unwoven frame after mutating a Strand, Pattern, or script to explore a new branch of behavior.
+_Avoid_: Resimulate, ReplayForward
+
 ### Rendering & Combat
 
 **Interlacing**:
