@@ -7,44 +7,44 @@
       "name": "arpg_cinematic_camera",
       "transform": {
         "translation": [
-          0.0,
+          0,
           9.5,
           14.5
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "camera": {
         "eye": [
-          0.0,
+          0,
           9.5,
           14.5
         ],
         "target": [
-          0.0,
+          0,
           1.2,
-          0.0
+          0
         ],
         "up": [
-          0.0,
-          1.0,
-          0.0
+          0,
+          1,
+          0
         ],
         "aspect_ratio": 1.7777778,
         "near": 0.1,
-        "far": 150.0,
+        "far": 150,
         "projection": {
           "DioramaTilt": {
-            "fov_y_degrees": 34.0,
+            "fov_y_degrees": 34,
             "focus_distance": 14.5,
             "aperture_blur": 0.75
           }
@@ -55,20 +55,20 @@
       "name": "evening_sun",
       "transform": {
         "translation": [
-          12.0,
-          24.0,
-          10.0
+          12,
+          24,
+          10
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "directional_light": {
@@ -78,7 +78,7 @@
           -0.29777503
         ],
         "color": [
-          1.0,
+          1,
           0.86,
           0.7
         ],
@@ -90,41 +90,41 @@
       "name": "temple_courtyard_ground",
       "transform": {
         "translation": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "collider_3d": {
         "shape": {
           "Aabb3D": {
             "half_extents": [
-              16.0,
+              16,
               0.1,
-              16.0
+              16
             ]
           }
         },
         "is_static": true,
-        "max_step_height": 0.0,
+        "max_step_height": 0,
         "fade_when_occluding_camera": false
       },
       "mesh_3d": {
         "primitive": {
           "GroundPlane": {
-            "width": 32.0,
-            "depth": 32.0
+            "width": 32,
+            "depth": 32
           }
         },
         "material": {
@@ -133,7 +133,7 @@
             0.26,
             0.34,
             0.24,
-            1.0
+            1
           ],
           "roughness": 0.88,
           "metallic": 0.02
@@ -145,12 +145,12 @@
         "width": 64,
         "height": 64,
         "world_min": [
-          -16.0,
-          -16.0
+          -16,
+          -16
         ],
         "world_max": [
-          16.0,
-          16.0
+          16,
+          16
         ],
         "cells": [
           0,
@@ -4256,43 +4256,43 @@
       "name": "elevated_shrine_plateau",
       "transform": {
         "translation": [
-          0.0,
+          0,
           0.6,
-          -4.0
+          -4
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "collider_3d": {
         "shape": {
           "Aabb3D": {
             "half_extents": [
-              4.0,
+              4,
               0.6,
               3.5
             ]
           }
         },
         "is_static": true,
-        "max_step_height": 0.0,
+        "max_step_height": 0,
         "fade_when_occluding_camera": true
       },
       "mesh_3d": {
         "primitive": {
           "Cube": {
             "size": [
-              8.0,
+              8,
               1.2,
-              7.0
+              7
             ]
           }
         },
@@ -4302,7 +4302,7 @@
             0.52,
             0.32,
             0.22,
-            1.0
+            1
           ],
           "roughness": 0.92,
           "metallic": 0.05
@@ -4315,20 +4315,20 @@
       "name": "ancient_voxel_shrine",
       "transform": {
         "translation": [
-          0.0,
+          0,
           1.2,
-          -4.0
+          -4
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "collider_3d": {
@@ -4342,23 +4342,23 @@
           }
         },
         "is_static": true,
-        "max_step_height": 0.0,
+        "max_step_height": 0,
         "fade_when_occluding_camera": true
       },
       "mesh_3d": {
         "primitive": {
           "Voxel": {
-            "path": "assets/voxels/ancient_shrine.vox",
+            "path": "voxels/ancient_shrine.vox",
             "scale": 0.14
           }
         },
         "material": {
           "name": "ancient_gold_wood",
           "base_color": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
+            1,
+            1,
+            1,
+            1
           ],
           "roughness": 0.7,
           "metallic": 0.1
@@ -4368,30 +4368,30 @@
       },
       "point_light": {
         "color": [
-          1.0,
+          1,
           0.75,
           0.35
         ],
-        "intensity": 5.0,
+        "intensity": 5,
         "radius": 7.5
       },
       "audio_emitter": {
-        "sound_id": "audio/spirit_lantern_chime.ogg",
+        "sound_id": "synth/lantern_hum_1",
         "base_volume": 0.85,
-        "max_distance": 20.0,
+        "max_distance": 20,
         "looping": true,
         "current_stereo_gain": [
-          0.0,
-          0.0
+          0,
+          0
         ]
       },
       "particle_emitter": {
-        "emission_rate": 8.0,
+        "emission_rate": 8,
         "particle_lifetime": 1.6,
         "initial_velocity": [
-          0.0,
+          0,
           0.4,
-          0.0
+          0
         ],
         "velocity_spread": [
           0.3,
@@ -4399,12 +4399,12 @@
           0.3
         ],
         "gravity": [
-          0.0,
+          0,
           0.1,
-          0.0
+          0
         ],
         "start_color": [
-          1.0,
+          1,
           0.85,
           0.45,
           0.9
@@ -4413,39 +4413,39 @@
           0.9,
           0.4,
           0.1,
-          0.0
+          0
         ],
         "size": 0.25,
-        "spawn_accumulator": 0.0
+        "spawn_accumulator": 0
       }
     },
     {
       "name": "hero_wanderer",
       "transform": {
         "translation": [
-          0.0,
-          0.0,
+          0,
+          0,
           2.5
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "velocity": {
         "linear": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
-        "angular_y": 0.0
+        "angular_y": 0
       },
       "collider_3d": {
         "shape": {
@@ -4459,30 +4459,30 @@
         "fade_when_occluding_camera": false
       },
       "sprite_25d": {
-        "texture_id": "sprites/wanderer_walk_sheet.png",
+        "texture_id": "sprites/hero.png",
         "size": [
-          1.3,
+          1.1,
           1.9
         ],
         "pivot": [
           0.5,
-          0.0
+          0
         ],
         "billboard": "CylindricalY",
-        "normal_map_id": "sprites/wanderer_walk_n.png",
+        "normal_map_id": null,
         "casts_shadow": true,
         "tint": [
-          1.0,
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1,
+          1
         ],
-        "depth_bias": 0.0,
+        "depth_bias": 0,
         "uv_rect": [
-          0.0,
-          0.0,
-          0.25,
-          1.0
+          0,
+          0,
+          0.11,
+          1
         ]
       },
       "flipbook": {
@@ -4490,37 +4490,27 @@
         "rows": 1,
         "start_frame": 0,
         "end_frame": 3,
-        "fps": 6.0,
+        "fps": 6,
         "current_frame": 0,
-        "timer": 0.0,
+        "timer": 0,
         "looping": true
       },
-      "audio_emitter": {
-        "sound_id": "audio/footsteps_moss.ogg",
-        "base_volume": 0.7,
-        "max_distance": 18.0,
-        "looping": true,
-        "current_stereo_gain": [
-          0.0,
-          0.0
-        ]
-      },
       "health": {
-        "current": 100.0,
-        "max": 100.0,
+        "current": 100,
+        "max": 100,
         "is_alive": true,
         "invulnerable": false
       },
       "action_state": {
         "state": "Idle",
         "facing_direction": [
-          0.0,
-          -1.0
+          0,
+          -1
         ],
         "buffered_dash": null,
         "buffered_attack": false,
-        "move_speed": 6.0,
-        "dash_speed": 14.0,
+        "move_speed": 6,
+        "dash_speed": 14,
         "dash_duration": 0.22
       },
       "hurtbox": {
@@ -4531,13 +4521,13 @@
           }
         },
         "offset": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
         "team": 0,
-        "invulnerability_timer": 0.0,
-        "poise": 10.0
+        "invulnerability_timer": 0,
+        "poise": 10
       }
     },
     {
@@ -4545,28 +4535,28 @@
       "transform": {
         "translation": [
           3.5,
-          0.0,
+          0,
           -0.5
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "velocity": {
         "linear": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
-        "angular_y": 0.0
+        "angular_y": 0
       },
       "collider_3d": {
         "shape": {
@@ -4580,30 +4570,30 @@
         "fade_when_occluding_camera": false
       },
       "sprite_25d": {
-        "texture_id": "sprites/wanderer_walk_sheet.png",
+        "texture_id": "sprites/stalker.png",
         "size": [
-          1.2,
-          1.7
+          1.25,
+          1.8
         ],
         "pivot": [
           0.5,
-          0.0
+          0
         ],
         "billboard": "CylindricalY",
-        "normal_map_id": "sprites/wanderer_walk_n.png",
+        "normal_map_id": null,
         "casts_shadow": true,
         "tint": [
           0.95,
           0.35,
           0.45,
-          1.0
+          1
         ],
-        "depth_bias": 0.0,
+        "depth_bias": 0,
         "uv_rect": [
-          0.0,
-          0.0,
-          0.25,
-          1.0
+          0,
+          0,
+          0.11,
+          1
         ]
       },
       "flipbook": {
@@ -4611,31 +4601,31 @@
         "rows": 1,
         "start_frame": 0,
         "end_frame": 3,
-        "fps": 5.0,
+        "fps": 5,
         "current_frame": 0,
-        "timer": 0.0,
+        "timer": 0,
         "looping": true
       },
       "script": {
-        "script_path": "assets/scripts/enemy_chase_ai.rhai",
+        "script_path": "scripts/enemy_chase_ai.rhai",
         "enabled": true
       },
       "health": {
-        "current": 60.0,
-        "max": 60.0,
+        "current": 60,
+        "max": 60,
         "is_alive": true,
         "invulnerable": false
       },
       "action_state": {
         "state": "Idle",
         "facing_direction": [
-          0.0,
-          -1.0
+          0,
+          -1
         ],
         "buffered_dash": null,
         "buffered_attack": false,
         "move_speed": 3.2,
-        "dash_speed": 14.0,
+        "dash_speed": 14,
         "dash_duration": 0.22
       },
       "hurtbox": {
@@ -4646,13 +4636,13 @@
           }
         },
         "offset": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
         "team": 1,
-        "invulnerability_timer": 0.0,
-        "poise": 10.0
+        "invulnerability_timer": 0,
+        "poise": 10
       }
     },
     {
@@ -4660,28 +4650,28 @@
       "transform": {
         "translation": [
           -3.5,
-          0.0,
+          0,
           0.5
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "velocity": {
         "linear": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
-        "angular_y": 0.0
+        "angular_y": 0
       },
       "collider_3d": {
         "shape": {
@@ -4695,30 +4685,30 @@
         "fade_when_occluding_camera": false
       },
       "sprite_25d": {
-        "texture_id": "sprites/wanderer_walk_sheet.png",
+        "texture_id": "sprites/stalker.png",
         "size": [
-          1.2,
-          1.7
+          1.25,
+          1.8
         ],
         "pivot": [
           0.5,
-          0.0
+          0
         ],
         "billboard": "CylindricalY",
-        "normal_map_id": "sprites/wanderer_walk_n.png",
+        "normal_map_id": null,
         "casts_shadow": true,
         "tint": [
           0.95,
           0.35,
           0.45,
-          1.0
+          1
         ],
-        "depth_bias": 0.0,
+        "depth_bias": 0,
         "uv_rect": [
-          0.0,
-          0.0,
-          0.25,
-          1.0
+          0,
+          0,
+          0.11,
+          1
         ]
       },
       "flipbook": {
@@ -4726,31 +4716,31 @@
         "rows": 1,
         "start_frame": 0,
         "end_frame": 3,
-        "fps": 5.0,
+        "fps": 5,
         "current_frame": 0,
-        "timer": 0.0,
+        "timer": 0,
         "looping": true
       },
       "script": {
-        "script_path": "assets/scripts/enemy_chase_ai.rhai",
+        "script_path": "scripts/enemy_chase_ai.rhai",
         "enabled": true
       },
       "health": {
-        "current": 60.0,
-        "max": 60.0,
+        "current": 60,
+        "max": 60,
         "is_alive": true,
         "invulnerable": false
       },
       "action_state": {
         "state": "Idle",
         "facing_direction": [
-          0.0,
-          -1.0
+          0,
+          -1
         ],
         "buffered_dash": null,
         "buffered_attack": false,
-        "move_speed": 3.0,
-        "dash_speed": 14.0,
+        "move_speed": 3,
+        "dash_speed": 14,
         "dash_duration": 0.22
       },
       "hurtbox": {
@@ -4761,81 +4751,81 @@
           }
         },
         "offset": [
-          0.0,
-          0.0,
-          0.0
+          0,
+          0,
+          0
         ],
         "team": 1,
-        "invulnerability_timer": 0.0,
-        "poise": 10.0
+        "invulnerability_timer": 0,
+        "poise": 10
       }
     },
     {
       "name": "banyan_guardian_tree",
       "transform": {
         "translation": [
-          -6.0,
-          0.0,
-          -2.0
+          -6,
+          0,
+          -2
         ],
         "rotation": [
-          0.0,
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          0,
+          1
         ],
         "scale": [
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1
         ]
       },
       "collider_3d": {
         "shape": {
           "CylinderY": {
             "radius": 0.8,
-            "height": 5.0
+            "height": 5
           }
         },
         "is_static": true,
-        "max_step_height": 0.0,
+        "max_step_height": 0,
         "fade_when_occluding_camera": true
       },
       "sprite_25d": {
         "texture_id": "sprites/banyan_tree.png",
         "size": [
           4.2,
-          5.0
+          5
         ],
         "pivot": [
           0.5,
-          0.0
+          0
         ],
         "billboard": "CylindricalY",
-        "normal_map_id": "sprites/banyan_tree_n.png",
+        "normal_map_id": null,
         "casts_shadow": true,
         "tint": [
-          1.0,
-          1.0,
-          1.0,
-          1.0
+          1,
+          1,
+          1,
+          1
         ],
-        "depth_bias": 0.0,
+        "depth_bias": 0,
         "uv_rect": [
-          0.0,
-          0.0,
-          1.0,
-          1.0
+          0,
+          0,
+          1,
+          1
         ]
       },
       "audio_emitter": {
-        "sound_id": "audio/banyan_wind_leaves.ogg",
+        "sound_id": "audio/ambience_wind.ogg",
         "base_volume": 0.6,
-        "max_distance": 25.0,
+        "max_distance": 25,
         "looping": true,
         "current_stereo_gain": [
-          0.0,
-          0.0
+          0,
+          0
         ]
       }
     }

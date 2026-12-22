@@ -1,0 +1,205 @@
+[
+  {
+    "file": "sprites/hero.png",
+    "title": "16x16 DungeonTileset II v1.7 (elf_m)",
+    "author": "0x72 (Robert)",
+    "source": "https://0x72.itch.io/dungeontileset-ii",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/keeper.png",
+    "title": "16x16 DungeonTileset II v1.7 (wizzard_f)",
+    "author": "0x72 (Robert)",
+    "source": "https://0x72.itch.io/dungeontileset-ii",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/stalker.png",
+    "title": "16x16 DungeonTileset II v1.7 (masked_orc)",
+    "author": "0x72 (Robert)",
+    "source": "https://0x72.itch.io/dungeontileset-ii",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/moth.png",
+    "title": "16x16 DungeonTileset II v1.7 (imp)",
+    "author": "0x72 (Robert)",
+    "source": "https://0x72.itch.io/dungeontileset-ii",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/warden.png",
+    "title": "16x16 DungeonTileset II v1.7 (big_demon)",
+    "author": "0x72 (Robert)",
+    "source": "https://0x72.itch.io/dungeontileset-ii",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "textures/paving.png",
+    "title": "16x16 DungeonTileset II v1.7 (floor tiles, recoloured)",
+    "author": "0x72 (Robert)",
+    "source": "https://0x72.itch.io/dungeontileset-ii",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/music_explore.ogg",
+    "title": "Hot Springs Town",
+    "author": "Kistol",
+    "source": "https://opengameart.org/content/hot-springs-town",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/music_combat.ogg",
+    "title": "Fast fight / battle music",
+    "author": "Ville Nousiainen, Xythe, mutkanto (submitted by Bonsaiheldin)",
+    "source": "https://opengameart.org/content/fast-fight-battle-music",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/music_finale.ogg",
+    "title": "Basilisk Boss Battle Loop",
+    "author": "beardalaxy",
+    "source": "https://opengameart.org/content/basilisk-boss-battle-loop",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/music_dawn.ogg",
+    "title": "Calm Theme",
+    "author": "pebonius",
+    "source": "https://opengameart.org/content/calm-theme",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/ambience_insects.ogg",
+    "title": "Crickets Ambient Noise - loopable",
+    "author": "Wolfgang_",
+    "source": "https://opengameart.org/content/crickets-ambient-noise-loopable",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/ambience_wind.ogg",
+    "title": "Park ambiences (wind)",
+    "author": "Thimras",
+    "source": "https://opengameart.org/content/park-ambiences",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "audio/ambience_pond.ogg",
+    "title": "Park ambiences (river)",
+    "author": "Thimras",
+    "source": "https://opengameart.org/content/park-ambiences",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "textures/moss.png",
+    "title": "moss",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "textures/pond_bed.png",
+    "title": "pond_bed",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/bamboo.png",
+    "title": "bamboo",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/grass.png",
+    "title": "grass",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/lily.png",
+    "title": "lily",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/slash.png",
+    "title": "slash",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/spirit_wisp.png",
+    "title": "spirit_wisp",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/gloom_orb.png",
+    "title": "gloom_orb",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "sprites/banyan_tree.png",
+    "title": "banyan_tree",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/lantern_lit.vox",
+    "title": "lantern_lit",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/pillar.vox",
+    "title": "pillar",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/gate.vox",
+    "title": "gate",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/moon_shrine.vox",
+    "title": "moon_shrine",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/rock.vox",
+    "title": "rock",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/boardwalk.vox",
+    "title": "boardwalk",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  },
+  {
+    "file": "voxels/ancient_shrine.vox",
+    "title": "ancient_shrine",
+    "author": "Saan contributors",
+    "source": "https://github.com/naiiytom/saan",
+    "licence": "CC0-1.0"
+  }
+]

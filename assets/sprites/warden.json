@@ -1,0 +1,115 @@
+{
+ "frames": {
+  "warden 00": {
+   "frame": {
+    "x": 0,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 190
+  },
+  "warden 01": {
+   "frame": {
+    "x": 32,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 190
+  },
+  "warden 02": {
+   "frame": {
+    "x": 64,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 190
+  },
+  "warden 03": {
+   "frame": {
+    "x": 96,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 190
+  },
+  "warden 04": {
+   "frame": {
+    "x": 128,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 120
+  },
+  "warden 05": {
+   "frame": {
+    "x": 160,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 120
+  },
+  "warden 06": {
+   "frame": {
+    "x": 192,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 120
+  },
+  "warden 07": {
+   "frame": {
+    "x": 224,
+    "y": 0,
+    "w": 32,
+    "h": 36
+   },
+   "duration": 120
+  }
+ },
+ "meta": {
+  "image": "warden.png",
+  "size": {
+   "w": 256,
+   "h": 36
+  },
+  "frameTags": [
+   {
+    "name": "idle",
+    "from": 0,
+    "to": 3,
+    "direction": "forward"
+   },
+   {
+    "name": "walk",
+    "from": 4,
+    "to": 7,
+    "direction": "forward"
+   },
+   {
+    "name": "attack",
+    "from": 5,
+    "to": 5,
+    "direction": "forward"
+   },
+   {
+    "name": "hurt",
+    "from": 2,
+    "to": 2,
+    "direction": "forward"
+   },
+   {
+    "name": "death",
+    "from": 2,
+    "to": 2,
+    "direction": "forward"
+   }
+  ]
+ }
+}

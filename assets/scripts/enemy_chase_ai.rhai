@@ -1,33 +1,36 @@
-// Saan ARPG Enemy AI: Shadow Stalker Chase & Melee Pacing
-// Runs on each enemy unit per tick
+// Shadow Stalker: routes around obstacles to the hero, winds up, then strikes.
+
+const REACH = 1.5;
+const WIND_UP = 0.45;
 
 fn on_tick(ctx) {
-    // Dynamically chase the hero player using ctx.target_pos
-    let diff = ctx.target_pos - ctx.pos;
-    diff.y = 0.0;
-    let dist = diff.length();
+    let s = ctx.state;
+    if s.rest == () { s.rest = 0.6; s.wind_up = 0.0; }
+    s.rest = max(s.rest - ctx.dt, 0.0);
 
-    if dist > 1.2 && dist < 14.0 {
-        // Chase hero towards player position
-        let dir = diff.normalize();
-        let speed = 2.6;
-        ctx.set_vel(dir.x * speed, 0.0, dir.z * speed);
-    } else if dist <= 1.2 {
-        // In strike range: stop and ready attack
-        ctx.set_vel(0.0, 0.0, 0.0);
-        ctx.emit("enemy_melee_contact");
+    let away = ctx.target_pos - ctx.pos;
+    let distance = away.flat_length();
+    if !can_act(ctx.me) {
+        s.wind_up = 0.0;
+        tint(ctx.me, 1.0, 1.0, 1.0);
+    } else if s.wind_up > 0.0 {
+        // A visible tell before the strike, so it can be dodged.
+        ctx.walk(away, 0.0);
+        s.wind_up -= ctx.dt;
+        tint(ctx.me, 1.0, 0.45, 0.45);
+        if s.wind_up <= 0.0 {
+            tint(ctx.me, 1.0, 1.0, 1.0);
+            attack(ctx.me, ctx.target_pos);
+            s.rest = 1.1;
+        }
+    } else if distance < REACH {
+        ctx.walk(away, 0.0);
+        if s.rest <= 0.0 && is_alive(hero()) { s.wind_up = WIND_UP; }
+    } else if distance < 26.0 {
+        ctx.walk(steer(ctx.pos, ctx.target_pos), 3.1 * ground_speed(ctx.me));
     } else {
-        // Outside detection range
-        ctx.set_vel(0.0, 0.0, 0.0);
+        ctx.walk(away, 0.0);
     }
-
-    return ctx;
-}
-
-fn on_event(ctx, tag) {
-    if tag.starts_with("combat_hit") {
-        saan_log("Shadow Stalker took damage and recoiled!");
-        ctx.emit("audio:audio/blade_impact.ogg");
-    }
-    return ctx;
+    ctx.state = s;
+    ctx
 }
