@@ -13,20 +13,22 @@ pub mod commanding;
 pub mod navigation;
 
 pub use combat::{
-    combat_shapes_overlap, spawn_melee_hitbox, spawn_spell_projectile, ActionStateWeftSystem,
-    CombatWeftSystem,
+    combat_shapes_overlap, ground_speed, in_lantern_light, sound, spawn_burst, spawn_melee_hitbox,
+    spawn_projectile, spawn_spell_projectile, ActionStateWeftSystem, CombatWeftSystem, Projectile,
 };
 pub use commanding::{
     select_entities_in_rect, AgentCommandingWeftSystem, AgentController, ControllerMode,
     SelectionStrand, UnitOrder,
 };
-pub use navigation::{FlowField25D, GridMap3D, TileData, TileType};
+pub use navigation::{height_at, steer, update_nav_field, walkable_grid, FlowField25D, GridMap3D, NavFieldStrand, TileData, TileType};
 
 use glam::Vec3;
 use saan_core::{
-    CameraRig, Collider3D, EntityId, EventWeftStrand, GameplayEvent, Loom, LoomError, Mesh3D,
-    NameStrand, Sprite25D, Transform, WeftSystem, World,
+    Access, CameraFollow, CameraProjection, CameraRig, Collider3D, EntityId, EventWeftStrand, GameplayEvent, Loom,
+    LoomError, Mesh3D, NameStrand, Sprite25D, Transform, Velocity, WeftSystem, World,
 };
+
+const GRAVITY: f32 = 22.0;
 
 /// Registers the standard 2.5D/3D spatial collision, navigation, commanding, combat and camera occlusion Weft systems onto `loom`,
 /// wired in deterministic topological order with zero tension hazards.
@@ -35,6 +37,7 @@ pub fn register_spatial_systems(loom: &mut Loom) -> Result<(), LoomError> {
     loom.add_system(ActionStateWeftSystem)?;
     loom.add_system(SpatialCollisionWeftSystem)?;
     loom.add_system(CombatWeftSystem)?;
+    loom.add_system(CameraFollowWeftSystem)?;
     loom.add_system(CameraOcclusionWeftSystem)?;
 
     loom.add_ordering("agent_commanding_weft", "action_state_weft")?;
@@ -47,7 +50,13 @@ pub fn register_spatial_systems(loom: &mut Loom) -> Result<(), LoomError> {
     }
     loom.add_ordering("velocity_kinematics", "spatial_collision_3d")?;
     loom.add_ordering("spatial_collision_3d", "combat_resolution_weft")?;
-    loom.add_ordering("combat_resolution_weft", "camera_occlusion_fade")?;
+    loom.add_ordering("combat_resolution_weft", "camera_follow")?;
+    loom.add_ordering("camera_follow", "camera_occlusion_fade")?;
+    loom.add_ordering("camera_follow", "positional_audio_3d")?;
+    loom.add_ordering("flipbook_sprite_animation", "combat_resolution_weft")?;
+    if loom.has_system("stage_direction") {
+        loom.add_ordering("stage_direction", "action_state_weft")?;
+    }
     loom.add_ordering("combat_resolution_weft", "positional_audio_3d")?;
     if loom.has_system("particle_simulation_weft") {
         loom.add_ordering("combat_resolution_weft", "particle_simulation_weft")?;
@@ -148,15 +157,16 @@ impl WeftSystem for SpatialCollisionWeftSystem {
         "spatial_collision_3d"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["Collider3D", "NameStrand"]
+    fn access(&self) -> Access {
+        Access::new()
+            .reads::<Collider3D>()
+            .reads::<NameStrand>()
+            .writes::<EventWeftStrand>()
+            .writes::<Transform>()
+            .writes::<Velocity>()
     }
 
-    fn writes(&self) -> &[&'static str] {
-        &["EventWeftStrand", "Transform"]
-    }
-
-    fn weave(&mut self, world: &mut World, _dt: f32) {
+    fn weave(&mut self, world: &mut World, dt: f32) {
         let mut static_boxes: Vec<(String, Vec3, Vec3)> = Vec::new();
         let mut dynamic_entities: Vec<(EntityId, String, Collider3D, Vec3)> = Vec::new();
 
@@ -176,13 +186,13 @@ impl WeftSystem for SpatialCollisionWeftSystem {
             }
         }
 
+        // Nothing falls below the lowest surface, or below zero in a scene without sunken ground.
+        let floor = static_boxes.iter().map(|(_, _, max)| max.y).fold(0.0f32, f32::min);
         let mut events = Vec::new();
+        push_apart(&mut dynamic_entities);
 
         for (dyn_entity, dyn_label, dyn_col, mut pos) in dynamic_entities {
-            // Clamp to ground floor y >= 0.0
-            if pos.y < 0.0 {
-                pos.y = 0.0;
-            }
+            let mut fall_speed = world.get_strand::<Velocity>(dyn_entity).map_or(0.0, |v| v.linear.y) - GRAVITY * dt;
 
             for (stat_label, stat_min, stat_max) in &static_boxes {
                 let prev = pos;
@@ -203,8 +213,26 @@ impl WeftSystem for SpatialCollisionWeftSystem {
                 }
             }
 
+            // Stand on the highest surface underfoot, following it down stairs instead of hopping off each one.
+            let (min, max) = dyn_col.world_aabb(pos);
+            let ground = static_boxes
+                .iter()
+                .filter(|(_, lo, hi)| {
+                    hi.y <= min.y + 0.01 && lo.x < max.x && hi.x > min.x && lo.z < max.z && hi.z > min.z
+                })
+                .map(|(_, _, hi)| hi.y)
+                .fold(floor, f32::max);
+            let drop = min.y - ground;
+            if fall_speed <= 0.0 && drop <= dyn_col.max_step_height.max(-fall_speed * dt) {
+                pos.y -= drop;
+                fall_speed = 0.0;
+            }
+
             if let Some(transform) = world.get_strand_mut::<Transform>(dyn_entity) {
                 transform.translation = pos;
+            }
+            if let Some(velocity) = world.get_strand_mut::<Velocity>(dyn_entity) {
+                velocity.linear.y = fall_speed;
             }
         }
 
@@ -218,6 +246,70 @@ impl WeftSystem for SpatialCollisionWeftSystem {
     }
 }
 
+/// Keeps characters from standing inside each other.
+fn push_apart(bodies: &mut [(EntityId, String, Collider3D, Vec3)]) {
+    for i in 1..bodies.len() {
+        let (before, rest) = bodies.split_at_mut(i);
+        let (_, _, col_a, a) = &mut rest[0];
+        for (_, _, col_b, b) in before {
+            let ((min_a, max_a), (min_b, max_b)) = (col_a.world_aabb(*a), col_b.world_aabb(*b));
+            if min_a.y >= max_b.y || min_b.y >= max_a.y {
+                continue;
+            }
+            let reach = (max_a.x - min_a.x + max_b.x - min_b.x) * 0.5;
+            let mut gap = Vec3::new(a.x - b.x, 0.0, a.z - b.z);
+            let distance = gap.length();
+            if distance < reach {
+                gap = if distance > 1e-4 { gap / distance } else { Vec3::X };
+                let push = gap * (reach - distance) * 0.25;
+                *a += push;
+                *b -= push;
+            }
+        }
+    }
+}
+
+/// Weft system that keeps a [`CameraRig`] on its [`CameraFollow`] target and the tilt focus on the target too.
+pub struct CameraFollowWeftSystem;
+
+impl WeftSystem for CameraFollowWeftSystem {
+    fn name(&self) -> &'static str {
+        "camera_follow"
+    }
+
+    fn access(&self) -> Access {
+        Access::new().reads::<NameStrand>().reads::<Transform>().writes::<CameraFollow>().writes::<CameraRig>()
+    }
+
+    fn weave(&mut self, world: &mut World, dt: f32) {
+        let follows: Vec<(EntityId, CameraFollow)> =
+            world.query::<CameraFollow>().map(|(e, f)| (e, f.clone())).collect();
+        for (entity, follow) in follows {
+            let target = world
+                .query_pair::<NameStrand, Transform>()
+                .into_iter()
+                .find(|(_, name, _)| name.0 == follow.target)
+                .map(|(_, _, t)| t.translation + Vec3::Y * follow.height);
+            if let Some(goal) = target
+                && let Some(cam) = world.get_strand_mut::<CameraRig>(entity)
+            {
+                let step = (goal - cam.target) * (1.0 - (-follow.stiffness * dt).exp());
+                cam.target += step;
+                cam.eye += step;
+                if let CameraProjection::DioramaTilt { focus_distance, .. } = &mut cam.projection {
+                    *focus_distance = cam.eye.distance(goal);
+                }
+            }
+            if let Some(follow) = world.get_strand_mut::<CameraFollow>(entity) {
+                follow.shake *= (-9.0 * dt).exp();
+                if follow.shake < 0.002 {
+                    follow.shake = 0.0;
+                }
+            }
+        }
+    }
+}
+
 /// Weft system that casts a ray from [`CameraRig::eye`] to the hero entity and fades occluding foreground props.
 pub struct CameraOcclusionWeftSystem;
 
@@ -226,12 +318,14 @@ impl WeftSystem for CameraOcclusionWeftSystem {
         "camera_occlusion_fade"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["CameraRig", "Collider3D", "NameStrand", "Transform"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["Mesh3D", "Sprite25D"]
+    fn access(&self) -> Access {
+        Access::new()
+            .reads::<CameraRig>()
+            .reads::<Collider3D>()
+            .reads::<NameStrand>()
+            .reads::<Transform>()
+            .writes::<Mesh3D>()
+            .writes::<Sprite25D>()
     }
 
     fn weave(&mut self, world: &mut World, _dt: f32) {
@@ -291,7 +385,7 @@ mod tests {
 
         let report = loom.inspect_tension();
         assert!(report.is_taut(), "Expected taut Loom DAG, got hazards: {:?}", report.hazards);
-        assert_eq!(report.system_count, 11);
+        assert_eq!(report.system_count, 13);
     }
 
     #[test]
@@ -422,5 +516,123 @@ mod tests {
 
         let v = world.get_strand::<Velocity>(unit_e).unwrap();
         assert!(v.linear.x > 3.9);
+    }
+
+    fn block(world: &mut World, x: [f32; 2], z: [f32; 2], top: f32) -> EntityId {
+        let half = Vec3::new((x[1] - x[0]) * 0.5, 0.5, (z[1] - z[0]) * 0.5);
+        let e = world.spawn();
+        world
+            .weave_strand(e, Transform::from_xyz((x[0] + x[1]) * 0.5, top - 0.5, (z[0] + z[1]) * 0.5))
+            .weave_strand(
+                e,
+                Collider3D {
+                    shape: ColliderShape::Aabb3D { half_extents: half },
+                    is_static: true,
+                    max_step_height: 0.0,
+                    fade_when_occluding_camera: false,
+                },
+            );
+        e
+    }
+
+    fn walker(world: &mut World, at: Vec3) -> EntityId {
+        let e = world.spawn();
+        world
+            .weave_strand(e, Transform { translation: at, ..Default::default() })
+            .weave_strand(e, Velocity::default())
+            .weave_strand(
+                e,
+                Collider3D {
+                    shape: ColliderShape::CylinderY { radius: 0.35, height: 1.6 },
+                    is_static: false,
+                    max_step_height: 0.45,
+                    fade_when_occluding_camera: false,
+                },
+            );
+        e
+    }
+
+    #[test]
+    fn a_walker_climbs_stairs_from_a_sunken_pond_and_comes_back_down() {
+        let mut world = World::new();
+        block(&mut world, [-6.0, 0.0], [-2.0, 2.0], -0.4);
+        block(&mut world, [0.0, 3.0], [-2.0, 2.0], 0.0);
+        block(&mut world, [3.0, 3.5], [-2.0, 2.0], 0.4);
+        block(&mut world, [3.5, 4.0], [-2.0, 2.0], 0.8);
+        block(&mut world, [4.0, 9.0], [-2.0, 2.0], 1.2);
+        let e = walker(&mut world, Vec3::new(-3.0, 2.0, 0.0));
+
+        let mut heights = Vec::new();
+        for (speed, ticks) in [(0.0, 60), (4.0, 150), (-4.0, 150)] {
+            for _ in 0..ticks {
+                world.get_strand_mut::<Velocity>(e).unwrap().linear.x = speed;
+                saan_core::VelocityKinematicsSystem.weave(&mut world, 1.0 / 60.0);
+                SpatialCollisionWeftSystem.weave(&mut world, 1.0 / 60.0);
+            }
+            heights.push(world.get_strand::<Transform>(e).unwrap().translation.y);
+        }
+        for (got, want) in heights.iter().zip([-0.4, 1.2, -0.4]) {
+            assert!((got - want).abs() < 1e-3, "{heights:?}");
+        }
+    }
+
+    #[test]
+    fn a_pillar_stops_orbs_until_it_collapses() {
+        let mut world = World::new();
+        let caster = world.spawn();
+        let pillar = world.spawn();
+        world
+            .weave_strand(pillar, Transform::from_xyz(3.0, 0.0, 0.0))
+            .weave_strand(
+                pillar,
+                Collider3D {
+                    shape: ColliderShape::CylinderY { radius: 0.45, height: 3.0 },
+                    is_static: true,
+                    max_step_height: 0.0,
+                    fade_when_occluding_camera: false,
+                },
+            )
+            .weave_strand(
+                pillar,
+                saan_core::ChipStrand { chips: vec![], hits_left: Some(2), collapsed: false, debris_color: [1.0; 4] },
+            );
+        let fire = |world: &mut World| {
+            let orb = spawn_spell_projectile(world, caster, 0, Vec3::ZERO, glam::Vec2::X);
+            let mut furthest = 0.0f32;
+            while let Some(t) = world.get_strand::<Transform>(orb) {
+                furthest = furthest.max(t.translation.x);
+                saan_core::VelocityKinematicsSystem.weave(world, 1.0 / 60.0);
+                CombatWeftSystem.weave(world, 1.0 / 60.0);
+            }
+            furthest
+        };
+        assert!(fire(&mut world) < 3.0);
+        assert_eq!(world.get_strand::<saan_core::ChipStrand>(pillar).unwrap().chips.len(), 1);
+        assert!(fire(&mut world) < 3.0);
+        assert!(world.get_strand::<saan_core::ChipStrand>(pillar).unwrap().collapsed);
+        assert!(fire(&mut world) > 8.0);
+    }
+
+    #[test]
+    fn lantern_light_slows_only_enemies() {
+        let mut world = World::new();
+        let e = world.spawn();
+        world
+            .weave_strand(e, Transform::default())
+            .weave_strand(e, saan_core::LanternStrand { lit: true, radius: 4.0 });
+        assert_eq!(ground_speed(&world, Vec3::X, 1), 0.6);
+        assert_eq!(ground_speed(&world, Vec3::X, 0), 1.0);
+        assert_eq!(ground_speed(&world, Vec3::X * 5.0, 1), 1.0);
+    }
+
+    #[test]
+    fn enemies_route_around_walls() {
+        let mut world = World::new();
+        block(&mut world, [-5.0, 5.0], [-5.0, 5.0], 0.0);
+        block(&mut world, [-3.0, 5.0], [-0.5, 0.5], 3.0);
+        let target = Vec3::new(3.0, 0.0, 3.0);
+        update_nav_field(&mut world, target);
+        // Directly below the wall the only way past is west, away from the target.
+        assert!(steer(&world, Vec3::new(1.0, 0.0, -1.0), target).x < -0.5);
     }
 }

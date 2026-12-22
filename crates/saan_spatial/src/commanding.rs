@@ -1,7 +1,7 @@
 //! Unit selection, agent commanding, and movement execution across Action, RTS, and TBS modes.
 
 use glam::{Vec2, Vec3};
-use saan_core::{EntityId, Transform, Velocity, WeftSystem, World};
+use saan_core::{Access, EntityId, Transform, Velocity, WeftSystem, World};
 use serde::{Deserialize, Serialize};
 
 use crate::navigation::GridMap3D;
@@ -147,12 +147,12 @@ impl WeftSystem for AgentCommandingWeftSystem {
         "agent_commanding_weft"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["AgentController", "GridMap3D", "Transform"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["AgentController", "Transform", "Velocity"]
+    fn access(&self) -> Access {
+        Access::new()
+            .reads::<GridMap3D>()
+            .writes::<AgentController>()
+            .writes::<Transform>()
+            .writes::<Velocity>()
     }
 
     fn weave(&mut self, world: &mut World, _dt: f32) {

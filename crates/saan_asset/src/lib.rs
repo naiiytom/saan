@@ -3,18 +3,20 @@
 //! Parses and prepares raw 2.5D and 3D assets into ready-to-weave engine data:
 //! - **Aseprite JSON Sprite Sheet Shaver (`AsepriteSheet`)**: Extracts frame rectangles, durations, and `FlipbookStrand` animations.
 //! - **OBJ / 3D Mesh Shaver (`MeshAssetData`)**: Parses 3D vertex/normal/UV geometry from Wavefront `.obj` or embedded mesh descriptors.
-//! - **Procedural Sprite Sheet Generator (`RgbaTexture`)**: Generates crisp RGBA8 pixel-art sprite sheets for HD-2D testing and fallback rendering.
+//! - **PNG Shaver (`RgbaTexture`)**: Decodes images and derives normal maps for them.
+//! - **[`AssetStore`]**: Owns every loaded Splint, reports bad assets and hot-reloads changed files.
 
+pub mod store;
 pub mod vox;
-pub use vox::{get_or_load_vox_mesh, VoxModel, VoxelPoint};
+pub use store::{scene_assets, AssetChange, AssetStore, TextureSplint, VoxSplint, ENGINE_ASSETS};
+pub use vox::{VoxModel, VoxelPoint};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::{Vec2, Vec3};
-use saan_core::FlipbookStrand;
+use saan_core::{FlipClip, FlipbookStrand};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -28,6 +30,10 @@ pub enum AssetError {
     InvalidMesh(String),
     #[error("Invalid MagicaVoxel .vox format: {0}")]
     InvalidVox(String),
+    #[error("Invalid PNG image: {0}")]
+    InvalidPng(#[from] png::DecodingError),
+    #[error("Unsupported asset: {0}")]
+    Unsupported(String),
 }
 
 /// Raw RGBA8 texture data ready for GPU upload.
@@ -39,76 +45,61 @@ pub struct RgbaTexture {
 }
 
 impl RgbaTexture {
-    /// Generates a 4-frame (64x24) HD-2D Wanderer Hero walking sprite sheet in RGBA8 format.
-    pub fn procedural_wanderer_sheet() -> Self {
-        let frame_w = 16u32;
-        let frame_h = 24u32;
-        let frames = 4u32;
-        let width = frame_w * frames;
-        let height = frame_h;
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
+    /// Decodes a PNG of any colour type to 8-bit RGBA.
+    pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, AssetError> {
+        let mut decoder = png::Decoder::new(bytes);
+        decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info()?;
+        let mut raw = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut raw)?;
+        raw.truncate(info.buffer_size());
+        let pixels = match info.color_type {
+            png::ColorType::Rgba => raw,
+            png::ColorType::GrayscaleAlpha => raw.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            other => return Err(AssetError::Unsupported(format!("PNG colour type {other:?}"))),
+        };
+        Ok(Self { width: info.width, height: info.height, pixels })
+    }
 
-        for frame in 0..frames {
-            let bob = if frame % 2 == 1 { 1i32 } else { 0i32 };
-            let stride = match frame {
-                0 => -1i32,
-                1 => 0i32,
-                2 => 1i32,
-                _ => 0i32,
-            };
+    /// Loud magenta and black squares, drawn in place of an asset that failed to load.
+    pub fn placeholder() -> Self {
+        let pixels = (0..64)
+            .flat_map(|i| if (i % 8 / 4 + i / 32) % 2 == 0 { [255, 0, 255, 255] } else { [20, 0, 20, 255] })
+            .collect();
+        Self { width: 8, height: 8, pixels }
+    }
 
-            for py in 0..frame_h {
-                for px in 0..frame_w {
-                    let y = (frame_h - 1 - py) as i32 - bob;
-                    let x = px as f32;
-
-                    let mut rgba = [0u8, 0, 0, 0];
-
-                    // Woven bamboo hat
-                    if (17..=20).contains(&y) && (x - 7.5).abs() <= (21.0 - y as f32) * 1.6 {
-                        let checker = (px + py) % 2 == 0;
-                        rgba = if checker {
-                            [194, 148, 82, 255]
-                        } else {
-                            [158, 115, 61, 255]
-                        };
-                    } else if (14..17).contains(&y) && (x - 7.5).abs() <= 2.5 {
-                        // Head & glowing eyes
-                        if y == 15 && (px == 6 || px == 9) {
-                            rgba = [245, 218, 115, 255];
-                        } else {
-                            rgba = [56, 46, 61, 255];
-                        }
-                    } else if (4..14).contains(&y)
-                        && (x - 7.5).abs() <= (4.5 - (y - 4) as f32 * 0.15)
-                    {
-                        // Cloak & red woven sash
-                        rgba = if (8..=9).contains(&y) {
-                            [199, 71, 56, 255]
-                        } else {
-                            [46, 107, 133, 255]
-                        };
-                    } else if (0..4).contains(&y) {
-                        // Walking boots with frame-dependent stride offset
-                        let left_foot = 5.5 + stride as f32;
-                        let right_foot = 9.5 - stride as f32;
-                        if (x - left_foot).abs() <= 1.2 || (x - right_foot).abs() <= 1.2 {
-                            rgba = [61, 41, 31, 255];
-                        }
-                    }
-
-                    let out_x = frame * frame_w + px;
-                    let idx = ((py * width + out_x) * 4) as usize;
-                    pixels[idx..idx + 4].copy_from_slice(&rgba);
-                }
+    /// Derives a normal map: the outline is bevelled and brighter pixels stand slightly proud.
+    pub fn derive_normals(&self) -> Self {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let at = |x: i32, y: i32| {
+            let i = ((y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) * 4) as usize;
+            &self.pixels[i..i + 4]
+        };
+        let height = |x: i32, y: i32| {
+            let p = at(x, y);
+            if p[3] < 128 {
+                return 0.0;
             }
-        }
-
-        Self {
-            width,
-            height,
-            pixels,
-        }
+            let luma = (f32::from(p[0]) * 0.3 + f32::from(p[1]) * 0.59 + f32::from(p[2]) * 0.11) / 255.0;
+            let rim = (1..=2).take_while(|d| {
+                [(-d, 0), (*d, 0), (0, -d), (0, *d)].iter().all(|(dx, dy)| at(x + dx, y + dy)[3] >= 128)
+            });
+            0.4 + rim.count() as f32 * 0.3 + luma * 0.6
+        };
+        let heights: Vec<f32> = (0..w * h).map(|i| height(i % w, i / w)).collect();
+        let sample = |x: i32, y: i32| heights[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+        let pixels = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let slope_x = sample(x - 1, y) - sample(x + 1, y);
+                let slope_y = sample(x, y + 1) - sample(x, y - 1);
+                let n = Vec3::new(slope_x, slope_y, 1.6).normalize() * 0.5 + 0.5;
+                let byte = |v: f32| (v * 255.0).round() as u8;
+                [byte(n.x), byte(n.y), byte(n.z), 255]
+            })
+            .collect();
+        Self { width: self.width, height: self.height, pixels }
     }
 }
 
@@ -146,6 +137,9 @@ pub struct AsepriteFrameTag {
     pub to: u32,
     #[serde(default)]
     pub direction: String,
+    /// How often the clip plays; Aseprite leaves it out for endless clips.
+    #[serde(default)]
+    pub repeat: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,7 +202,39 @@ impl AsepriteSheet {
             current_frame: start_frame,
             timer: 0.0,
             looping: true,
+            ..Default::default()
         })
+    }
+
+    /// Sheet grid `(columns, rows)` and every tag as a named clip.
+    pub fn clips(&self) -> (u32, u32, BTreeMap<String, FlipClip>) {
+        let Some(first) = self.frames.values().next().map(|f| f.frame) else {
+            return (1, 1, BTreeMap::new());
+        };
+        let (w, h) = (first.w.max(1), first.h.max(1));
+        let columns = (self.meta.size.w / w).max(1);
+        let rows = (self.meta.size.h / h).max(1);
+        // Frame names don't sort numerically past ten frames, so index by position on the sheet.
+        let durations: BTreeMap<u32, u32> =
+            self.frames.values().map(|f| (f.frame.y / h * columns + f.frame.x / w, f.duration)).collect();
+        let clips = self
+            .meta
+            .frame_tags
+            .iter()
+            .map(|tag| {
+                let end = tag.to.max(tag.from);
+                let run: Vec<u32> = durations.range(tag.from..=end).map(|(_, ms)| *ms).collect();
+                let average = run.iter().sum::<u32>() as f32 / run.len().max(1) as f32;
+                let clip = FlipClip {
+                    start: tag.from,
+                    end,
+                    fps: (1000.0 / average.max(1.0)).clamp(1.0, 60.0),
+                    looping: tag.repeat != "1",
+                };
+                (tag.name.clone(), clip)
+            })
+            .collect();
+        (columns, rows, clips)
     }
 }
 
@@ -224,6 +250,9 @@ pub struct ShavedVertex3D {
     pub uv: Vec2,
     #[serde(default = "default_vertex_color")]
     pub color: [f32; 4],
+    /// How strongly the surface glows in its own colour.
+    #[serde(default)]
+    pub emissive: f32,
 }
 
 /// Loaded 3D mesh geometry ready for tessellation in `saan_render`.
@@ -300,6 +329,7 @@ impl MeshAssetData {
                             normal,
                             uv,
                             color: [1.0, 1.0, 1.0, 1.0],
+                            emissive: 0.0,
                         });
                     }
 
@@ -503,6 +533,7 @@ impl MeshAssetData {
                             normal,
                             uv,
                             color: [1.0, 1.0, 1.0, 1.0],
+                            emissive: 0.0,
                         });
                     }
                 }
@@ -540,49 +571,6 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, AssetError> {
         }
     }
     Ok(out)
-}
-
-static MESH_ASSET_CACHE: OnceLock<Mutex<HashMap<String, Arc<MeshAssetData>>>> = OnceLock::new();
-
-/// Loads and caches a 3D mesh asset (`.gltf`, `.obj`, or `.vox`) by path.
-pub fn get_or_load_mesh_asset(path: &str) -> Arc<MeshAssetData> {
-    let cache = MESH_ASSET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(existing) = guard.get(path)
-    {
-        return Arc::clone(existing);
-    }
-
-    let loaded = if path.ends_with(".vox") {
-        Arc::new(get_or_load_vox_mesh(path, 0.1))
-    } else {
-        let candidates = [path.to_string(), format!("../../{path}")];
-        let mut parsed = None;
-        for cand in &candidates {
-            if let Ok(raw) = fs::read_to_string(cand) {
-                parsed = if path.ends_with(".gltf") {
-                    MeshAssetData::from_gltf_str(path, &raw).ok()
-                } else {
-                    MeshAssetData::from_obj_str(path, &raw).ok()
-                };
-                if parsed.is_some() {
-                    break;
-                }
-            }
-        }
-        Arc::new(parsed.unwrap_or_else(|| {
-            MeshAssetData::from_obj_str(
-                path,
-                "v -0.5 0.0 0.5\nv 0.5 0.0 0.5\nv 0.0 1.2 0.0\nf 1 2 3",
-            )
-            .unwrap_or_default()
-        }))
-    };
-
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(path.to_string(), Arc::clone(&loaded));
-    }
-    loaded
 }
 
 #[cfg(test)]
@@ -633,14 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn generates_procedural_wanderer_rgba_sheet() {
-        let tex = RgbaTexture::procedural_wanderer_sheet();
-        assert_eq!(tex.width, 64);
-        assert_eq!(tex.height, 24);
-        assert_eq!(tex.pixels.len(), 64 * 24 * 4);
-    }
-
-    #[test]
     fn parses_and_greedy_meshes_vox_cube() {
         let mut model = VoxModel::new("solid_slab", 4, 4, 1);
         // Create a 4x4x1 flat slab of 16 voxels with identical color index 10
@@ -674,32 +654,6 @@ mod tests {
         // Top normal vertices have normal +Y
         let top_verts: Vec<_> = mesh.vertices.iter().filter(|v| v.normal == Vec3::Y).collect();
         assert_eq!(top_verts.len(), 6); // 1 quad = 2 triangles = 6 vertices!
-    }
-
-    #[test]
-    fn procedural_ancient_shrine_greedy_meshes_cleanly() {
-        let shrine = VoxModel::procedural_ancient_shrine();
-        assert!(!shrine.voxels.is_empty());
-
-        let bytes = shrine.encode_vox_bytes();
-        assert!(!bytes.is_empty());
-
-        let candidates = ["assets/voxels", "../../assets/voxels"];
-        for dir in candidates {
-            if Path::new(dir).exists() {
-                let p = Path::new(dir).join("ancient_shrine.vox");
-                let _ = fs::write(p, &bytes);
-            }
-        }
-
-        let mesh = shrine.to_greedy_mesh(0.1, Vec3::new(0.5, 0.0, 0.5));
-        assert!(!mesh.vertices.is_empty());
-        // Verify all vertices have valid normals and finite coordinates
-        for v in &mesh.vertices {
-            assert!(v.position.is_finite());
-            assert!(v.normal.is_finite());
-            assert!(v.color[3] > 0.0);
-        }
     }
 
     #[test]
@@ -753,5 +707,35 @@ mod tests {
         let parsed = VoxModel::from_bytes("big", &bytes).unwrap();
         assert_eq!((parsed.size_x, parsed.size_y, parsed.size_z), (256, 256, 256));
         assert!(!parsed.to_greedy_mesh(1.0, Vec3::ZERO).vertices.is_empty());
+    }
+
+    #[test]
+    fn chips_remove_voxels_and_emissive_colours_are_read() {
+        let mut model = VoxModel::new("post", 1, 1, 4);
+        model.voxels.extend((0..4).map(|z| VoxelPoint { x: 0, y: 0, z, color_index: 2 }));
+        let top = |chips: &[glam::Vec4]| {
+            let mesh = model.to_chipped_mesh(0.5, Vec3::new(0.5, 0.0, 0.5), chips);
+            mesh.vertices.iter().map(|v| v.position.y).fold(0.0, f32::max)
+        };
+        assert_eq!(top(&[]), 2.0);
+        assert_eq!(top(&[glam::Vec4::new(0.0, 2.0, 0.0, 0.8)]), 1.0);
+
+        let mut matl = Vec::new();
+        matl.extend(2i32.to_le_bytes());
+        matl.extend(2i32.to_le_bytes());
+        for text in ["_type", "_emit", "_emit", "0.5"] {
+            matl.extend((text.len() as i32).to_le_bytes());
+            matl.extend(text.as_bytes());
+        }
+        let mut bytes = model.encode_vox_bytes();
+        bytes.extend(b"MATL");
+        bytes.extend((matl.len() as u32).to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(&matl);
+        let children = (bytes.len() - 20) as u32;
+        bytes[16..20].copy_from_slice(&children.to_le_bytes());
+        let parsed = VoxModel::from_bytes("post", &bytes).unwrap();
+        assert_eq!(parsed.emission[1], 0.5);
+        assert_eq!(parsed.emission[0], 0.0);
     }
 }

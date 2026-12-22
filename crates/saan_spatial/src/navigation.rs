@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use glam::{Vec2, Vec3};
+use saan_core::{ColliderShape, Collider3D, Transform, World};
 use serde::{Deserialize, Serialize};
 
 /// Type of surface terrain at a grid cell.
@@ -257,6 +258,20 @@ pub struct FlowField25D {
     pub directions: Vec<Vec2>,
 }
 
+/// Tallest rise between neighbouring cells that a walker can take.
+const MAX_STEP: f32 = 0.6;
+
+/// Whether a diagonal step would clip the corner of a wall or ledge.
+fn cuts_corner(grid: &GridMap3D, from: (i32, i32), step: (i32, i32)) -> bool {
+    let here = grid.tiles[grid.idx(from.0, from.1)].elevation;
+    step.0 != 0
+        && step.1 != 0
+        && [(step.0, 0), (0, step.1)].iter().any(|(dx, dz)| {
+            grid.get_tile(from.0 + dx, from.1 + dz)
+                .is_none_or(|t| !t.walkable || (t.elevation - here).abs() > MAX_STEP)
+        })
+}
+
 impl FlowField25D {
     /// Generates a continuous FlowField heading towards `target_grid_pos`.
     pub fn build(grid: &GridMap3D, target: (i32, i32)) -> Self {
@@ -294,7 +309,7 @@ impl FlowField25D {
                 let Some(tile) = grid.get_tile(nx, nz) else {
                     continue;
                 };
-                if !tile.walkable || (tile.elevation - curr_elev).abs() > 0.6 {
+                if !tile.walkable || (tile.elevation - curr_elev).abs() > MAX_STEP || cuts_corner(grid, (cx, cz), (dx, dz)) {
                     continue;
                 }
 
@@ -311,9 +326,12 @@ impl FlowField25D {
         for gz in 0..grid.depth as i32 {
             for gx in 0..grid.width as i32 {
                 let idx = grid.idx(gx, gz);
-                if integration[idx].is_infinite() || (gx == target.0 && gz == target.1) {
+                if gx == target.0 && gz == target.1 {
                     continue;
                 }
+                // Someone pushed onto an unreachable cell heads for the nearest way back.
+                let lost = integration[idx].is_infinite();
+                let elevation = grid.tiles[idx].elevation;
 
                 let mut best_dir = Vec2::ZERO;
                 let mut min_val = integration[idx];
@@ -321,8 +339,11 @@ impl FlowField25D {
                 for (dx, dz) in neighbors {
                     let (nx, nz) = (gx + dx, gz + dz);
                     if grid.in_bounds(nx, nz) {
-                        let val = integration[grid.idx(nx, nz)];
-                        if val < min_val {
+                        let next = grid.idx(nx, nz);
+                        let val = integration[next];
+                        let climbable = (grid.tiles[next].elevation - elevation).abs() <= MAX_STEP
+                            && !cuts_corner(grid, (gx, gz), (dx, dz));
+                        if val < min_val && (lost || climbable) {
                             min_val = val;
                             best_dir = Vec2::new(dx as f32, dz as f32);
                         }
@@ -342,6 +363,11 @@ impl FlowField25D {
         }
     }
 
+    fn cell_at(&self, world_pos: Vec3) -> (i32, i32) {
+        let rel = (world_pos - self.origin) / self.cell_size;
+        (rel.x.floor() as i32, rel.z.floor() as i32)
+    }
+
     /// Samples the normalized 2D steering vector `(vx, vz)` for an entity at `world_pos`.
     pub fn sample_steering(&self, world_pos: Vec3) -> Vec2 {
         let rel_x = (world_pos.x - self.origin.x) / self.cell_size;
@@ -356,4 +382,116 @@ impl FlowField25D {
             Vec2::ZERO
         }
     }
+}
+
+/// Way-finding towards the hero, kept in the World so that a Reweave steers enemies exactly as before.
+#[derive(Debug, Clone)]
+pub struct NavFieldStrand {
+    field: FlowField25D,
+    target_cell: (i32, i32),
+    static_count: usize,
+}
+
+const NAV_CELL: f32 = 0.5;
+/// Keeps a stray far-away collider from producing an enormous grid.
+const NAV_MAX_CELLS: u32 = 256;
+
+/// Builds a walkable height grid from the scene's static colliders. `None` if there are none.
+fn grid_from_colliders(boxes: &[(Vec3, Vec3)]) -> Option<GridMap3D> {
+    let min = boxes.iter().map(|b| b.0).reduce(Vec3::min)?;
+    let max = boxes.iter().map(|b| b.1).reduce(Vec3::max)?;
+    let cells = |span: f32| ((span / NAV_CELL).ceil() as u32).clamp(1, NAV_MAX_CELLS);
+    let origin = Vec3::new(min.x, 0.0, min.z);
+    let mut grid = GridMap3D::new(cells(max.x - min.x), cells(max.z - min.z), NAV_CELL, origin);
+    grid.tiles.fill(TileData { walkable: false, elevation: f32::NEG_INFINITY, ..Default::default() });
+    for (lo, hi) in boxes {
+        // A cell belongs to a box that covers its centre.
+        let first = ((*lo - origin) / NAV_CELL - 0.5).ceil();
+        let last = ((*hi - origin) / NAV_CELL - 0.5).floor();
+        for gz in first.z as i32..=last.z as i32 {
+            for gx in first.x as i32..=last.x as i32 {
+                if let Some(tile) = grid.get_tile(gx, gz).copied() {
+                    let elevation = tile.elevation.max(hi.y);
+                    grid.set_tile(gx, gz, TileData { walkable: true, elevation, ..tile });
+                }
+            }
+        }
+    }
+    Some(grid)
+}
+
+fn static_boxes(world: &World) -> Vec<(Vec3, Vec3)> {
+    world
+        .query_pair::<Collider3D, Transform>()
+        .into_iter()
+        .filter(|(_, collider, _)| collider.is_static)
+        .map(|(_, collider, transform)| collider.world_aabb(transform.translation))
+        .collect()
+}
+
+/// Static colliders as routes see them: posts are widened so that a body passes beside them, not through the edge.
+fn nav_boxes(world: &World) -> Vec<(Vec3, Vec3)> {
+    world
+        .query_pair::<Collider3D, Transform>()
+        .into_iter()
+        .filter(|(_, collider, _)| collider.is_static)
+        .map(|(_, collider, transform)| {
+            let (min, max) = collider.world_aabb(transform.translation);
+            let margin = match collider.shape {
+                ColliderShape::CylinderY { .. } => Vec3::new(0.3, 0.0, 0.3),
+                ColliderShape::Aabb3D { .. } => Vec3::ZERO,
+            };
+            (min - margin, max + margin)
+        })
+        .collect()
+}
+
+/// Top of the highest static collider over or under `at`, or zero where there is none.
+pub fn height_at(world: &World, at: Vec3) -> f32 {
+    static_boxes(world)
+        .into_iter()
+        .filter(|(min, max)| (min.x..max.x).contains(&at.x) && (min.z..max.z).contains(&at.z))
+        .map(|(_, max)| max.y)
+        .reduce(f32::max)
+        .unwrap_or(0.0)
+}
+
+/// Height grid of everywhere a character could stand. `None` in a scene without static colliders.
+pub fn walkable_grid(world: &World) -> Option<GridMap3D> {
+    grid_from_colliders(&nav_boxes(world))
+}
+
+/// Rebuilds the field when `target` enters a new cell or the obstacles change.
+pub fn update_nav_field(world: &mut World, target: Vec3) {
+    let boxes = nav_boxes(world);
+    let existing = world.query::<NavFieldStrand>().next();
+    if existing
+        .is_some_and(|(_, nav)| nav.static_count == boxes.len() && nav.field.cell_at(target) == nav.target_cell)
+    {
+        return;
+    }
+    let existing = existing.map(|(e, _)| e);
+    let Some(grid) = grid_from_colliders(&boxes) else {
+        return;
+    };
+    let target_cell = grid.world_to_grid(target);
+    let nav = NavFieldStrand {
+        field: FlowField25D::build(&grid, target_cell),
+        target_cell,
+        static_count: boxes.len(),
+    };
+    let entity = existing.unwrap_or_else(|| world.spawn());
+    world.weave_strand(entity, nav);
+}
+
+/// Unit direction from `from` towards the hero around obstacles, or straight there without a route.
+pub fn steer(world: &World, from: Vec3, target: Vec3) -> Vec2 {
+    let straight = Vec2::new(target.x - from.x, target.z - from.z).normalize_or_zero();
+    let near = from.distance_squared(target) < 1.5 * 1.5;
+    world
+        .query::<NavFieldStrand>()
+        .next()
+        .map(|(_, nav)| nav.field.sample_steering(from))
+        .filter(|dir| !near && *dir != Vec2::ZERO)
+        .unwrap_or(straight)
 }

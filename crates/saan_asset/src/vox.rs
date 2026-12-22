@@ -3,12 +3,10 @@
 //! Parses MagicaVoxel `.vox` RIFF chunk hierarchies (`MAIN`, `SIZE`, `XYZI`, `RGBA`)
 //! and compiles them into optimized, depth-lit 3D meshes using 3D greedy meshing.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{LazyLock, RwLock};
 
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 
 use crate::{AssetError, MeshAssetData, ShavedVertex3D};
 
@@ -31,11 +29,9 @@ pub struct VoxModel {
     pub size_z: u32,
     pub voxels: Vec<VoxelPoint>,
     pub palette: [[u8; 4]; 256],
+    /// Glow of each palette colour, from the file's `_emit` materials.
+    pub emission: [f32; 256],
 }
-
-/// Global thread-safe cache for greedy-meshed voxel models.
-static VOX_MESH_CACHE: LazyLock<RwLock<HashMap<String, MeshAssetData>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
 
 impl VoxModel {
     /// Creates an empty voxel model with the given bounds and default palette.
@@ -47,6 +43,7 @@ impl VoxModel {
             size_z,
             voxels: Vec::new(),
             palette: Self::default_palette(),
+            emission: [0.0; 256],
         }
     }
 
@@ -124,6 +121,7 @@ impl VoxModel {
         let mut size_z = 16u32;
         let mut voxels = Vec::new();
         let mut palette = Self::default_palette();
+        let mut emission = [0.0f32; 256];
 
         // Read MAIN chunk
         if offset + 12 > bytes.len() {
@@ -175,14 +173,13 @@ impl VoxModel {
                     }
                 }
                 b"RGBA" if chunk_content.len() >= 1024 => {
-                    for i in 0..256 {
-                        let idx = i * 4;
-                        palette[i] = [
-                            chunk_content[idx],
-                            chunk_content[idx + 1],
-                            chunk_content[idx + 2],
-                            chunk_content[idx + 3],
-                        ];
+                    for (color, rgba) in palette.iter_mut().zip(chunk_content.chunks_exact(4)) {
+                        color.copy_from_slice(rgba);
+                    }
+                }
+                b"MATL" => {
+                    if let Some((color_index, glow)) = parse_emissive_material(chunk_content) {
+                        emission[color_index as usize - 1] = glow;
                     }
                 }
                 _ => {}
@@ -202,6 +199,7 @@ impl VoxModel {
             size_z,
             voxels,
             palette,
+            emission,
         })
     }
 
@@ -277,6 +275,12 @@ impl VoxModel {
     /// - `scale`: world-space units per voxel (e.g. `0.1` for 10cm voxels).
     /// - `pivot`: normalized origin anchor (e.g. `Vec3::new(0.5, 0.0, 0.5)` for bottom-center).
     pub fn to_greedy_mesh(&self, scale: f32, pivot: Vec3) -> MeshAssetData {
+        self.to_chipped_mesh(scale, pivot, &[])
+    }
+
+    /// Like [`Self::to_greedy_mesh`], leaving out voxels whose centre lies inside a chip
+    /// (centre in metres from the pivot, radius in `w`).
+    pub fn to_chipped_mesh(&self, scale: f32, pivot: Vec3, chips: &[Vec4]) -> MeshAssetData {
         // Map MagicaVoxel coordinate axes to Saan 3D engine coordinate axes:
         // Vox X -> Saan X (width)
         // Vox Y -> Saan Z (depth)
@@ -298,49 +302,49 @@ impl VoxModel {
             (z * dim_y + y) * dim_x + x
         };
 
-        for v in &self.voxels {
-            let sx = v.x as usize;
-            let sy = v.z as usize; // Vox Z is Saan height Y
-            let sz = v.y as usize; // Vox Y is Saan depth Z
-            if sx < dim_x && sy < dim_y && sz < dim_z {
-                grid[idx_fn(sx, sy, sz)] = v.color_index;
-            }
-        }
-
         let pivot_offset = Vec3::new(
             dim_x as f32 * pivot.x,
             dim_y as f32 * pivot.y,
             dim_z as f32 * pivot.z,
         );
 
+        for v in &self.voxels {
+            let sx = v.x as usize;
+            let sy = v.z as usize; // Vox Z is Saan height Y
+            let sz = v.y as usize; // Vox Y is Saan depth Z
+            let centre = (Vec3::new(sx as f32, sy as f32, sz as f32) + 0.5 - pivot_offset) * scale;
+            let chipped = chips.iter().any(|c| centre.distance_squared(c.xyz()) < c.w * c.w);
+            if !chipped && sx < dim_x && sy < dim_y && sz < dim_z {
+                grid[idx_fn(sx, sy, sz)] = v.color_index;
+            }
+        }
+
         let mut vertices: Vec<ShavedVertex3D> = Vec::new();
 
-        let get_color = |palette_idx: u8| -> [f32; 4] {
+        let get_color = |palette_idx: u8| -> ([f32; 4], f32) {
             if palette_idx == 0 {
-                return [1.0, 1.0, 1.0, 1.0];
+                return ([1.0, 1.0, 1.0, 1.0], 0.0);
             }
             let c = self.palette[(palette_idx - 1) as usize];
-            [
-                c[0] as f32 / 255.0,
-                c[1] as f32 / 255.0,
-                c[2] as f32 / 255.0,
-                c[3] as f32 / 255.0,
-            ]
+            // Palettes are authored in sRGB, while vertex colours are lit as linear light.
+            let linear = |channel: u8| (f32::from(channel) / 255.0).powf(2.2);
+            let color = [linear(c[0]), linear(c[1]), linear(c[2]), f32::from(c[3]) / 255.0];
+            (color, self.emission[(palette_idx - 1) as usize])
         };
 
-        let mut push_quad = |p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, normal: Vec3, color: [f32; 4]| {
+        let mut push_quad = |p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, normal: Vec3, (color, emissive): ([f32; 4], f32)| {
             let q0 = (p0 - pivot_offset) * scale;
             let q1 = (p1 - pivot_offset) * scale;
             let q2 = (p2 - pivot_offset) * scale;
             let q3 = (p3 - pivot_offset) * scale;
 
-            vertices.push(ShavedVertex3D { position: q0, normal, uv: Vec2::ZERO, color });
-            vertices.push(ShavedVertex3D { position: q1, normal, uv: Vec2::ZERO, color });
-            vertices.push(ShavedVertex3D { position: q2, normal, uv: Vec2::ZERO, color });
+            vertices.push(ShavedVertex3D { position: q0, normal, uv: Vec2::ZERO, color, emissive });
+            vertices.push(ShavedVertex3D { position: q1, normal, uv: Vec2::ZERO, color, emissive });
+            vertices.push(ShavedVertex3D { position: q2, normal, uv: Vec2::ZERO, color, emissive });
 
-            vertices.push(ShavedVertex3D { position: q0, normal, uv: Vec2::ZERO, color });
-            vertices.push(ShavedVertex3D { position: q2, normal, uv: Vec2::ZERO, color });
-            vertices.push(ShavedVertex3D { position: q3, normal, uv: Vec2::ZERO, color });
+            vertices.push(ShavedVertex3D { position: q0, normal, uv: Vec2::ZERO, color, emissive });
+            vertices.push(ShavedVertex3D { position: q2, normal, uv: Vec2::ZERO, color, emissive });
+            vertices.push(ShavedVertex3D { position: q3, normal, uv: Vec2::ZERO, color, emissive });
         };
 
         // 1. Top (+Y) and Bottom (-Y) faces
@@ -472,96 +476,6 @@ impl VoxModel {
         }
     }
 
-    /// Generates a handcrafted ancient Thai/Diorama Stone Shrine with 4 corner pillars, stepped base, and golden relic.
-    pub fn procedural_ancient_shrine() -> Self {
-        let size_x = 16u32;
-        let size_y = 16u32;
-        let size_z = 20u32;
-        let mut model = Self::new("ancient_shrine", size_x, size_y, size_z);
-
-        let stone_dark = 2u8;
-        let stone_light = 7u8;
-        let wood = 22u8;
-        let moss = 38u8;
-        let gold_relic = 54u8;
-
-        // 1. Stepped stone foundation (layers z = 0..3)
-        for z in 0..3 {
-            let margin = z;
-            for x in margin..(size_x - margin) {
-                for y in margin..(size_y - margin) {
-                    let col = if (x + y + z) % 3 == 0 { moss } else { stone_dark };
-                    model.voxels.push(VoxelPoint {
-                        x: x as u8,
-                        y: y as u8,
-                        z: z as u8,
-                        color_index: col,
-                    });
-                }
-            }
-        }
-
-        // 2. Four corner pillars (z = 3..14)
-        for z in 3..14 {
-            let corners = [(3, 3), (12, 3), (3, 12), (12, 12)];
-            for (cx, cy) in corners {
-                for dx in 0..2 {
-                    for dy in 0..2 {
-                        model.voxels.push(VoxelPoint {
-                            x: (cx + dx) as u8,
-                            y: (cy + dy) as u8,
-                            z: z as u8,
-                            color_index: stone_light,
-                        });
-                    }
-                }
-            }
-        }
-
-        // 3. Central altar table with golden relic (z = 3..7)
-        for z in 3..5 {
-            for x in 6..10 {
-                for y in 6..10 {
-                    model.voxels.push(VoxelPoint {
-                        x: x as u8,
-                        y: y as u8,
-                        z: z as u8,
-                        color_index: wood,
-                    });
-                }
-            }
-        }
-        // Floating glowing relic (z = 6..8)
-        for z in 6..8 {
-            for x in 7..9 {
-                for y in 7..9 {
-                    model.voxels.push(VoxelPoint {
-                        x: x as u8,
-                        y: y as u8,
-                        z: z as u8,
-                        color_index: gold_relic,
-                    });
-                }
-            }
-        }
-
-        // 4. Overhanging wooden roof (z = 14..18)
-        for (i, z) in (14..18).enumerate() {
-            let inset = i as u32;
-            for x in (2 + inset)..(15 - inset) {
-                for y in (2 + inset)..(15 - inset) {
-                    model.voxels.push(VoxelPoint {
-                        x: x as u8,
-                        y: y as u8,
-                        z: z as u8,
-                        color_index: if z == 17 { gold_relic } else { wood },
-                    });
-                }
-            }
-        }
-
-        model
-    }
 }
 
 /// 2D Greedy Meshing algorithm on a rectangular mask.
@@ -606,28 +520,29 @@ where
     }
 }
 
-/// Retrieves or loads and greedy-meshes a `.vox` file from disk (or built-in procedural shrine).
-pub fn get_or_load_vox_mesh(path: impl AsRef<Path>, scale: f32) -> MeshAssetData {
-    let path_ref = path.as_ref();
-    let cache_key = format!("{}::scale_{}", path_ref.display(), scale);
-
-    if let Ok(guard) = VOX_MESH_CACHE.read()
-        && let Some(cached) = guard.get(&cache_key) {
-            return cached.clone();
-        }
-
-    // Missing (or empty) path or unreadable file falls back to the procedural shrine.
-    let model = if path_ref.exists() {
-        VoxModel::load_from_file(path_ref).unwrap_or_else(|_| VoxModel::procedural_ancient_shrine())
-    } else {
-        VoxModel::procedural_ancient_shrine()
+/// Reads a `MATL` chunk. Returns the 1-based palette index and glow if the material is emissive.
+fn parse_emissive_material(chunk: &[u8]) -> Option<(u8, f32)> {
+    let int_at = |at: usize| Some(i32::from_le_bytes(chunk.get(at..at + 4)?.try_into().ok()?));
+    let text_at = |at: usize| {
+        let len = usize::try_from(int_at(at)?).ok()?;
+        let end = at.checked_add(4)?.checked_add(len)?;
+        Some((std::str::from_utf8(chunk.get(at + 4..end)?).ok()?, end))
     };
 
-    let mesh = model.to_greedy_mesh(scale, Vec3::new(0.5, 0.0, 0.5));
-
-    if let Ok(mut guard) = VOX_MESH_CACHE.write() {
-        guard.insert(cache_key, mesh.clone());
+    let color_index = u8::try_from(int_at(0)?).ok().filter(|i| *i > 0)?;
+    let (mut emissive, mut emit, mut flux) = (false, 0.0f32, 0.0f32);
+    let mut at = 8;
+    for _ in 0..int_at(4)? {
+        let (key, next) = text_at(at)?;
+        let (value, next) = text_at(next)?;
+        at = next;
+        match key {
+            "_type" => emissive = value == "_emit",
+            "_emit" => emit = value.parse().unwrap_or(0.0),
+            "_flux" => flux = value.parse().unwrap_or(0.0),
+            _ => {}
+        }
     }
-
-    mesh
+    let glow = emit * (1.0 + flux);
+    (emissive && glow.is_finite()).then_some((color_index, glow.clamp(0.0, 16.0)))
 }

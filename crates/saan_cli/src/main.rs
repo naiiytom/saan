@@ -1,10 +1,21 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use saan_core::{EventWeftStrand, Loom, ScenePattern, World};
+use saan_asset::AssetStore;
+use saan_audio::AudioEngine;
+use saan_core::{EventWeftStrand, InputStrand, ScenePattern, StageStrand, World};
+use saan_render::autoplay::{play_to_end, Autoplayer};
+use saan_render::gpu::HeadlessRenderer;
+use saan_render::session::{gameplay_loom, GameSession};
 use saan_render::window::{run_windowed, WindowOptions};
 use saan_render::RenderLoom;
+use saan_script::ScriptHost;
+
+/// Thirty minutes of play: far longer than any scene should take.
+const PLAYTHROUGH_LIMIT: u64 = 30 * 60 * 60;
 
 #[derive(Parser)]
 #[command(
@@ -37,17 +48,27 @@ enum Commands {
         #[arg(default_value = "scene.saan")]
         scene: PathBuf,
     },
-    /// Weave (simulate) the Loom ECS & 2.5D/3D Render Graph headless for N frames
+    /// Weave (simulate) a scene without a window. A staged scene is played to its end, and failing that is an error
     Weave {
         /// Path to the .saan scene pattern file
         #[arg(default_value = "scene.saan")]
         scene: PathBuf,
-        /// Number of frames to step
-        #[arg(long, default_value_t = 1)]
-        frames: u32,
-        /// Fixed delta-time per frame in seconds
-        #[arg(long, default_value_t = 0.016)]
-        dt: f32,
+        /// Step this many ticks (60 per second) with no input instead of playing the scene through
+        #[arg(long)]
+        frames: Option<u32>,
+    },
+    /// Play a staged scene off screen and measure how long each frame takes, GPU included
+    Bench {
+        /// Path to the .saan scene pattern file
+        #[arg(default_value = "scene.saan")]
+        scene: PathBuf,
+        #[arg(long, default_value_t = 2560)]
+        width: u32,
+        #[arg(long, default_value_t = 1440)]
+        height: u32,
+        /// Fail if more than 1% of frames take longer than this many milliseconds
+        #[arg(long, default_value_t = 10.0)]
+        budget_ms: f64,
     },
     /// Launch an interactive winit + wgpu window running the 2.5D + 3D scene
     Run {
@@ -81,25 +102,107 @@ enum Commands {
     },
 }
 
+/// A path without the `.saan` extension is a project folder holding `scene.saan`.
+fn scene_file(path: PathBuf) -> PathBuf {
+    if path.is_file() || path.extension().is_some_and(|e| e == "saan") { path } else { path.join("scene.saan") }
+}
+
+/// The scene to open. With no scene given and none here, that is one of the shipped scenes.
 fn resolve_scene_path(path: PathBuf) -> PathBuf {
-    if path.extension().and_then(|e| e.to_str()) == Some("saan") {
-        if !path.exists() && path.as_path() == std::path::Path::new("scene.saan") {
-            if PathBuf::from("assets/scenes/arpg_shrine_clash.saan").exists() {
-                return PathBuf::from("assets/scenes/arpg_shrine_clash.saan");
+    let path = scene_file(path);
+    if path == Path::new("scene.saan") && !path.exists() {
+        for name in ["lanterns_of_the_woven_shrine", "arpg_shrine_clash", "diorama_sandbox"] {
+            let shipped = PathBuf::from(format!("assets/scenes/{name}.saan"));
+            if shipped.exists() {
+                return shipped;
             }
-            if PathBuf::from("assets/scenes/diorama_sandbox.saan").exists() {
-                return PathBuf::from("assets/scenes/diorama_sandbox.saan");
-            }
-        }
-        path
-    } else {
-        let nested = path.join("scene.saan");
-        if nested.exists() {
-            nested
-        } else {
-            path
         }
     }
+    path
+}
+
+fn load_scene(path: &Path) -> Result<ScenePattern> {
+    ScenePattern::load_from_file(path).with_context(|| format!("Failed to load scene '{}'", path.display()))
+}
+
+/// Starts a silent session for checking a scene. Any asset that needs a placeholder is an error.
+fn checked_session(path: &Path) -> Result<GameSession> {
+    let session = GameSession::new(&load_scene(path)?, Some(path), false)?;
+    let errors = session.assets.errors();
+    if !errors.is_empty() {
+        let list: Vec<String> = errors.iter().map(|(asset, err)| format!("  - {asset}: {err}")).collect();
+        bail!("{} assets of '{}' did not load:\n{}", list.len(), path.display(), list.join("\n"));
+    }
+    Ok(session)
+}
+
+fn is_staged(session: &GameSession) -> bool {
+    session.sim.world.query::<StageStrand>().next().is_some()
+}
+
+fn weave(path: &Path, frames: Option<u32>) -> Result<()> {
+    let mut session = checked_session(path)?;
+    if frames.is_none() && is_staged(&session) {
+        let mut last = None;
+        let finished = play_to_end(&mut session, PLAYTHROUGH_LIMIT, |s| {
+            if let Some((_, stage)) = s.sim.world.query::<StageStrand>().next() {
+                let now = (stage.lit_count, stage.track.clone(), stage.objective.clone());
+                if last.as_ref() != Some(&now) {
+                    println!("{:>6.1} s  {} of {} lit  [{}] {}", s.sim.tick() as f32 / 60.0, now.0, stage.lantern_total, now.1, now.2);
+                    last = Some(now);
+                }
+            }
+        })?;
+        if !finished {
+            bail!("The scripted playthrough did not finish; it stopped at {last:?}");
+        }
+        println!("Finished after {:.1} s, world hash {:016x}", session.sim.tick() as f32 / 60.0, session.sim.world.state_hash());
+        return Ok(());
+    }
+
+    let render_loom = RenderLoom::hd2d_pipeline();
+    let frames = frames.unwrap_or(1);
+    for tick in 1..=frames {
+        session.sim.step(InputStrand::default())?;
+        let frame = render_loom.extract_frame(&session.sim.world);
+        println!("[Tick {tick}/{frames}] 3D Meshes: {} | 2.5D Sprites: {}", frame.meshes_3d.len(), frame.sprites_25d.len());
+        if let Some((_, bus)) = session.sim.world.query::<EventWeftStrand>().next() {
+            for event in &bus.current_events {
+                println!("   ~ EventWeft: {event:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bench(path: &Path, width: u32, height: u32, budget_ms: f64) -> Result<()> {
+    let mut session = checked_session(path)?;
+    if !is_staged(&session) {
+        bail!("'{}' has no stage, so there is nothing to play through", path.display());
+    }
+    let mut gpu = HeadlessRenderer::new(width, height)?;
+    let render_loom = RenderLoom::hd2d_pipeline();
+    let mut player = Autoplayer::default();
+    let mut times = Vec::new();
+    let mut finished = false;
+    while !finished && session.sim.tick() < PLAYTHROUGH_LIMIT {
+        let input = player.input(&session.sim.world);
+        let start = Instant::now();
+        session.sim.step(input)?;
+        let frame = render_loom.extract_frame(&session.sim.view());
+        gpu.render(&frame, &mut session.assets, session.sim.tick() as f32 / 60.0);
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        finished = session.sim.world.query::<StageStrand>().any(|(_, stage)| stage.finished);
+    }
+    // The first second includes one-time uploads that a player sees as loading.
+    let mut times = times.split_off(times.len().min(60));
+    times.sort_by(f64::total_cmp);
+    let at = |share: f64| times.get(((times.len() as f64 * share) as usize).min(times.len().saturating_sub(1))).copied().unwrap_or(0.0);
+    println!("{} frames at {width}x{height}: median {:.2} ms, 99% under {:.2} ms, worst {:.2} ms", times.len(), at(0.5), at(0.99), at(1.0));
+    if at(0.99) > budget_ms {
+        bail!("Over the budget of {budget_ms} ms");
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -111,7 +214,8 @@ fn main() -> Result<()> {
             force,
             template,
         } => {
-            let scene_path = resolve_scene_path(path);
+            // Never a shipped scene, which --force would overwrite.
+            let scene_path = scene_file(path);
             if scene_path.exists() && !force {
                 bail!(
                     "Scene file '{}' already exists (use --force to overwrite)",
@@ -150,16 +254,14 @@ fn main() -> Result<()> {
 
         Commands::Inspect { scene } => {
             let scene_path = resolve_scene_path(scene);
-            let pattern = ScenePattern::load_from_file(&scene_path)
-                .with_context(|| format!("Failed to load scene '{}'", scene_path.display()))?;
+            let pattern = load_scene(&scene_path)?;
 
             let mut world = World::new();
             pattern.weave_into_world(&mut world);
 
-            let mut loom = Loom::with_default_gameplay();
-            saan_spatial::register_spatial_systems(&mut loom)?;
-            saan_script::register_scripting_systems(&mut loom)?;
-            saan_audio::register_audio_systems(&mut loom)?;
+            let assets = AssetStore::for_scene(Some(&scene_path));
+            let scripts = Arc::new(Mutex::new(ScriptHost::new(assets.root())));
+            let loom = gameplay_loom(scripts, Some(AudioEngine::new(assets.root())))?;
             let tension = loom.inspect_tension();
             let render_loom = RenderLoom::hd2d_pipeline();
             let frame = render_loom.extract_frame(&world);
@@ -204,47 +306,10 @@ fn main() -> Result<()> {
             }
         }
 
-        Commands::Weave { scene, frames, dt } => {
-            let scene_path = resolve_scene_path(scene);
-            let pattern = ScenePattern::load_from_file(&scene_path)
-                .with_context(|| format!("Failed to load scene '{}'", scene_path.display()))?;
+        Commands::Weave { scene, frames } => weave(&resolve_scene_path(scene), frames)?,
 
-            let mut world = World::new();
-            pattern.weave_into_world(&mut world);
-
-            let mut loom = Loom::with_default_gameplay();
-            saan_spatial::register_spatial_systems(&mut loom)?;
-            saan_script::register_scripting_systems(&mut loom)?;
-            saan_audio::register_audio_systems(&mut loom)?;
-            let render_loom = RenderLoom::hd2d_pipeline();
-
-            for frame_idx in 1..=frames {
-                let executed = loom.step(&mut world, dt)?;
-                let render_frame = render_loom.extract_frame(&world);
-
-                println!(
-                    "[Frame {frame_idx}/{frames}] Weft systems: {:?} | 3D Meshes: {} | 2.5D Sprites: {}",
-                    executed,
-                    render_frame.meshes_3d.len(),
-                    render_frame.sprites_25d.len()
-                );
-                for sprite in &render_frame.sprites_25d {
-                    println!(
-                        "   * 2.5D Sprite '{:<24}' mode={:?} cam_dist={:.2}m shadow={}",
-                        sprite.label,
-                        sprite.billboard_mode,
-                        sprite.camera_distance,
-                        sprite.casts_shadow
-                    );
-                }
-
-                if let Some((_, bus)) = world.query_mut::<EventWeftStrand>().next() {
-                    let events = bus.drain_current();
-                    for ev in events {
-                        println!("   ~ EventWeft: {ev:?}");
-                    }
-                }
-            }
+        Commands::Bench { scene, width, height, budget_ms } => {
+            bench(&resolve_scene_path(scene), width, height, budget_ms)?;
         }
 
         Commands::Run {
@@ -255,8 +320,7 @@ fn main() -> Result<()> {
         } => {
             let scene_path = resolve_scene_path(scene);
             let pattern = if scene_path.exists() {
-                ScenePattern::load_from_file(&scene_path)
-                    .with_context(|| format!("Failed to load scene '{}'", scene_path.display()))?
+                load_scene(&scene_path)?
             } else {
                 println!(
                     "No '{}' found; weaving flagship ARPG Ancient Shrine Clash scene...",
@@ -266,7 +330,7 @@ fn main() -> Result<()> {
             };
 
             println!("Launching Saan wgpu + winit viewport: '{}'", pattern.title);
-            println!("Controls: [WASD] Move | [J / Z] Melee Attack Combo | [K / Shift] Dash Roll | [Q / E] Orbit | [R / F] Zoom | [Space] Pause | [Esc] Quit");
+            println!("Controls: [WASD] Move | [J / Z] Melee Attack Combo | [K / Shift] Dash Roll | [L / X] Spirit Orb | [H] Interact | [Q / E] Orbit | [R / F] Zoom | [Space] Pause | [Esc] Quit");
             println!("Woven Inspector: [Tab / F1] Toggle HUD | [1 / 2] Cycle Entity | [[ / ]] DOF Focus | [- / =] DOF Blur | [, / .] Sun Light");
 
             let watch_path = scene_path.exists().then_some(scene_path);
@@ -289,8 +353,7 @@ fn main() -> Result<()> {
         } => {
             let scene_path = resolve_scene_path(scene);
             let pattern = if scene_path.exists() {
-                ScenePattern::load_from_file(&scene_path)
-                    .with_context(|| format!("Failed to load scene '{}'", scene_path.display()))?
+                load_scene(&scene_path)?
             } else {
                 println!(
                     "No '{}' found; loading flagship ARPG Ancient Shrine Clash scene for editor...",
@@ -300,8 +363,8 @@ fn main() -> Result<()> {
             };
 
             println!("Launching Saan Craft Editor: '{}'", pattern.title);
-            println!("Tools: [Tab] Cycle Tool | [T] Cycle Tile Brush | [P] Paint Tile | [1..3] Spawn Prefab");
-            println!("Entity: [I/J/K/L] Translate Selected | [Space] Play/Pause Sim | [S] Save Scene | [Esc] Quit");
+            println!("Tools: [Tab] Cycle Tool | [T] Cycle Tile Brush | [P] Paint Tile | [1..3] Spawn | [D] Duplicate | [Del] Delete | [Z / Y] Undo / Redo");
+            println!("Entity: [I/J/K/L] Nudge Selected | [Space] Play/Pause | [Esc] Stop Play / Deselect | [S] Save Scene");
 
             saan_editor::run_editor(
                 pattern,
@@ -316,4 +379,16 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_scene_goes_where_it_was_asked_for() {
+        assert_eq!(scene_file("my-diorama".into()), Path::new("my-diorama/scene.saan"));
+        assert_eq!(scene_file("scene.saan".into()), Path::new("scene.saan"));
+        assert_eq!(scene_file("a/b.saan".into()), Path::new("a/b.saan"));
+    }
 }
