@@ -1,10 +1,10 @@
 # Saan (สาน) — Game Engine Roadmap
 
-Saan is developed in six structured phases, growing from the core **Loom ECS & 2.5D/3D Interlacing Spine** into a full interactive HD-2D & 3D game engine.
+Saan is developed in structured phases, growing from the core **Loom ECS & 2.5D/3D Interlacing Spine** into a full interactive HD-2D & 3D game engine.
 
 ---
 
-## Phase 1: The Loom & 2.5D/3D Interlacing Spine (Active)
+## Phase 1: The Loom & 2.5D/3D Interlacing Spine (Complete)
 - [x] **Workspace & Architecture Reset:** Move legacy data-lineage project to `saan-lineage`; initialize game engine workspace (`saan_core`, `saan_render`, `saan_cli`).
 - [x] **The Warp (`World` & `Strand` ECS):** Generational entities, typed component storage, built-in 2.5D (`Sprite25D`, `BillboardMode`) and 3D (`Transform`, `Mesh3D`, `PointLight`, `CameraRig`) strands.
 - [x] **The Weft (`Loom` DAG Scheduler):** System registration, read/write strand declarations, topological scheduling, and **Tension Inspection** (cycle detection & unconstrained read/write hazard detection).
@@ -44,3 +44,20 @@ Saan is developed in six structured phases, growing from the core **Loom ECS & 2
 - [x] Flagship `arpg_shrine_clash.saan` diorama scene and Rhai enemy chase AI (`enemy_chase_ai.rhai`).
 - [x] Docked `egui` workstation in `saan_editor` with 3D viewport ray picking, 3-axis move gizmo, live 3D tile brush footprint, camera orbit/pan/zoom, entity duplication, and 32-deep snapshot undo/redo.
 
+## Phase 9: Saan 1.0 — The Tactile Living Loom (Complete, awaiting sign-off by eye and ear)
+- [x] **The slice:** "Lanterns of the Woven Shrine", a complete scene from dusk to dawn: three lanterns in any order, growing encounters, a boss that can only be hurt in lantern light, and CC0 art and audio.
+- [x] **The Spool:** fixed 60 Hz simulation, 30 seconds of recorded play, Unweave and Reweave, and identical results from identical input.
+- [x] **Loom:** typed Tension declarations enforced at run time, and parallel execution of hazard-free Wefts.
+- [x] **Render Loom:** HDR pipeline with lit pixel sprites, 16 lights, reflective water, swaying foliage, bloom, tilt focus and colour grading, under 10 ms per frame at 2560×1440.
+- [x] **Splints:** one `AssetStore` with hot reload, placeholders and a credits check.
+- [x] **Scripting:** encounters, AI, dialogue, moods and music in Rhai; a broken edit keeps the last working script running.
+- [x] **Props:** voxel pillars and lanterns chip and collapse, and Unweaving restores them.
+- [x] **HUD and dialogue**, drawn sharp above the blur; **audio** with four crossfading tracks and layered ambience.
+- [x] **Craft Editor:** play in place, Spool scrubber, Loom panel with muting, mood studio, rotate and scale gizmos.
+- [ ] **Sign-off by a person:** lantern glow, pond reflections, tilt focus, dialogue readability, combat feel, music transitions.
+
+### Left for after 1.0
+- Warp parent-child hierarchy (`ParentStrand`) and Patterns nested inside Patterns. The slice needed neither.
+- Footsteps matched to the ground material, floating combat numbers and ability icons.
+- Thai and other non-ASCII text in the HUD font.
+- Gamepad input.
