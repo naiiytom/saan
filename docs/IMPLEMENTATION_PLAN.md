@@ -1,4 +1,8 @@
-# Phase 1 Implementation Plan — The Loom & 2.5D/3D Spine
+# Implementation Plan
+
+Phase 1 comes first; [Saan 1.0](#saan-10--the-tactile-living-loom) follows.
+
+# Phase 1 — The Loom & 2.5D/3D Spine
 
 ## Goal
 Build the foundational Rust workspace for the **Saan (สาน) 2.5D & 3D Game Engine**, proving out the weaving architecture:
@@ -38,3 +42,22 @@ crates/
 - `saan init` creates a valid HD-2D diorama `.saan` scene file.
 - `saan inspect` validates both the `.saan` scene and the Loom system + render DAG tension.
 - `saan weave` steps the simulation and outputs the interlaced 3D mesh + 2.5D depth-sorted sprite draw batches.
+
+---
+
+# Saan 1.0 — The Tactile Living Loom
+
+One scene, `assets/scenes/lanterns_of_the_woven_shrine.saan`, proves the whole engine. Each crate has a check that runs in `cargo test --workspace` or the CLI:
+
+| Crate | Proof |
+| :--- | :--- |
+| `saan_core` | The same input gives the same world hash twice, also after Unweaving and Reweaving mid-finale |
+| `saan_asset` | Every asset of the shipped scenes loads and has a CC0 entry in `assets/credits.json` |
+| `saan_spatial` | The hero climbs from the pond to the plateau; a pillar blocks orbs until it collapses |
+| `saan_script` | Encounters run from Rhai; a broken reload keeps the last good script |
+| `saan_audio` | Progress selects the right track and layers without a sound device |
+| `saan_render` | Every lantern state, the finale and dawn render offscreen without validation errors |
+| `saan_editor` | The scene opens, saves and reopens unchanged, and a fight can be scrubbed, edited and played on |
+| `saan_cli` | `saan weave` plays the scene to dawn; `saan bench` checks the frame budget |
+
+The offscreen tests skip themselves on a machine without a GPU.

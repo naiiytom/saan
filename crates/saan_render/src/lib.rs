@@ -1,21 +1,23 @@
 //! # `saan_render` — The Interlaced 2.5D & 3D Render Loom
 //!
 //! Extracts [`Mesh3D`] and [`Sprite25D`] strands from [`saan_core::World`], computes
-//! camera-aware 2.5D billboard transforms, sorts and interlaces depth, and schedules
-//! the 4-stage HD-2D render graph:
-//! `ShadowMapPass` -> `OpaqueMesh3DPass` -> `Sprite25DInterlacePass` -> `DioramaPostPass`.
+//! camera-aware 2.5D billboard transforms, sorts and interlaces depth, and schedules the HD-2D render graph.
+//! The graph names the passes that [`gpu::SceneRenderer`] encodes, in the same order.
 
+pub mod autoplay;
+pub mod draw;
 pub mod gpu;
-pub mod shaders;
+pub mod hud;
+pub mod session;
 pub mod window;
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use petgraph::algo::toposort;
 use petgraph::graph::DiGraph;
 use saan_core::{
-    BillboardMode, CameraProjection, CameraRig, DirectionalLight, EntityId, FogOfWarStrand,
-    HealthStrand, HurtboxStrand, InspectorStrand, Mesh3D, MeshPrimitive, NameStrand, ParticleData,
-    ParticleEmitter3D, PointLight, Sprite25D, Transform, World,
+    BillboardMode, CameraFollow, CameraProjection, CameraRig, ChipStrand, DirectionalLight, EntityId,
+    FlipbookStrand, FogOfWarStrand, HealthStrand, HurtboxStrand, InspectorStrand, LanternStrand, Material3D, Mesh3D, MeshPrimitive,
+    Mood, NameStrand, ParticleData, ParticleEmitter3D, PointLight, Sprite25D, StageStrand, Transform, World,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,11 +28,13 @@ pub struct MeshDrawItem {
     pub label: String,
     pub primitive: MeshPrimitive,
     pub world_matrix: Mat4,
-    pub base_color: Vec4,
-    pub roughness: f32,
+    pub material: Material3D,
     pub casts_shadow: bool,
     pub receives_shadow: bool,
-    pub material_name: String,
+    /// Pieces knocked out of a `.vox` prop.
+    pub chips: Vec<Vec4>,
+    /// Scales the glow of emissive palette colours; zero for an unlit lantern.
+    pub glow: f32,
 }
 
 /// A prepared 2.5D sprite draw item, with its camera-interlaced billboard transform and view depth.
@@ -48,7 +52,10 @@ pub struct Sprite25DDrawItem {
     pub world_normal: Vec3,
     pub camera_distance: f32,
     pub casts_shadow: bool,
-    pub has_normal_map: bool,
+    pub normal_map_id: Option<String>,
+    pub emissive_map_id: Option<String>,
+    pub emissive_strength: f32,
+    pub sway: f32,
 }
 
 /// Active lighting environment extracted for the frame.
@@ -75,6 +82,11 @@ pub struct RenderFrame {
     pub fog_of_war: Option<FogOfWarStrand>,
     pub health_bars: Vec<(Vec3, f32, u8)>,
     pub entity_count: usize,
+    pub mood: Mood,
+    /// Dialogue, prompts and progress for the HUD.
+    pub stage: Option<StageStrand>,
+    /// Remaining camera shake in metres.
+    pub shake: f32,
 }
 
 /// Node in the Render Graph ("Render Loom").
@@ -97,42 +109,35 @@ impl Default for RenderLoom {
 }
 
 impl RenderLoom {
-    /// Constructs the canonical 4-pass HD-2D & Diorama render pipeline DAG.
+    /// Constructs the canonical HD-2D & Diorama render pipeline DAG.
     pub fn hd2d_pipeline() -> Self {
         let mut graph = DiGraph::new();
 
-        let shadow = graph.add_node(RenderPassNode {
-            name: "1_ShadowMapPass (3D Meshes + 2.5D Sprite Casters)".to_string(),
-            inputs: vec!["LightSpaceCascades".to_string()],
-            outputs: vec!["ShadowAtlasDepth".to_string()],
-        });
-
-        let opaque_3d = graph.add_node(RenderPassNode {
-            name: "2_OpaqueMesh3DPass (Terrain & 3D Diorama Props)".to_string(),
-            inputs: vec!["ShadowAtlasDepth".to_string()],
-            outputs: vec!["SceneColorHDR".to_string(), "SceneDepthBuffer".to_string()],
-        });
-
-        let interlace_25d = graph.add_node(RenderPassNode {
-            name: "3_Sprite25DInterlacePass (Billboarded & Normal-Lit 2.5D Sprites)".to_string(),
-            inputs: vec![
-                "ShadowAtlasDepth".to_string(),
-                "SceneColorHDR".to_string(),
-                "SceneDepthBuffer".to_string(),
-            ],
-            outputs: vec!["InterlacedColorHDR".to_string(), "InterlacedDepth".to_string()],
-        });
-
-        let diorama_post = graph.add_node(RenderPassNode {
-            name: "4_DioramaPostPass (Tilt-Shift DOF, Bloom & Tonemap)".to_string(),
-            inputs: vec!["InterlacedColorHDR".to_string(), "InterlacedDepth".to_string()],
-            outputs: vec!["SwapchainFrame".to_string()],
-        });
-
-        graph.add_edge(shadow, opaque_3d, ());
-        graph.add_edge(shadow, interlace_25d, ());
-        graph.add_edge(opaque_3d, interlace_25d, ());
-        graph.add_edge(interlace_25d, diorama_post, ());
+        let mut pass = |name: &str, inputs: &[&str], outputs: &[&str]| {
+            let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+            graph.add_node(RenderPassNode { name: name.to_string(), inputs: owned(inputs), outputs: owned(outputs) })
+        };
+        let shadow = pass("1_ShadowMap (meshes and cards)", &[], &["ShadowDepth"]);
+        let mirror = pass("2_WaterMirror (half-size reflected scene)", &["ShadowDepth"], &["Reflection"]);
+        let scene = pass("3_InterlacedScene (meshes and cutout cards)", &["ShadowDepth"], &["SceneHDR", "SceneDepth"]);
+        let glow = pass("4_WaterAndGlow (water, orbs, particles)", &["SceneHDR", "Reflection"], &["LitHDR"]);
+        let bloom = pass("5_Bloom", &["LitHDR"], &["Bloom"]);
+        let focus = pass("6_TiltFocus (depth of field)", &["LitHDR", "SceneDepth"], &["Defocused"]);
+        let composite = pass(
+            "7_CompositeAndHud (tonemap, grade, HUD)",
+            &["LitHDR", "Bloom", "Defocused", "SceneDepth"],
+            &["TargetFrame"],
+        );
+        for (from, to) in [
+            (shadow, mirror),
+            (mirror, scene),
+            (scene, glow),
+            (glow, bloom),
+            (bloom, focus),
+            (focus, composite),
+        ] {
+            graph.add_edge(from, to, ());
+        }
 
         Self { graph }
     }
@@ -173,11 +178,11 @@ impl RenderLoom {
                 label,
                 primitive: mesh.primitive.clone(),
                 world_matrix: transform.matrix(),
-                base_color: mesh.material.base_color,
-                roughness: mesh.material.roughness,
+                material: mesh.material.clone(),
                 casts_shadow: mesh.casts_shadow,
                 receives_shadow: mesh.receives_shadow,
-                material_name: mesh.material.name.clone(),
+                chips: world.get_strand::<ChipStrand>(entity).map(|c| c.chips.clone()).unwrap_or_default(),
+                glow: world.get_strand::<LanternStrand>(entity).map_or(1.0, |l| if l.lit { 1.0 } else { 0.0 }),
             });
         }
 
@@ -198,6 +203,10 @@ impl RenderLoom {
             let raw_dist = transform.translation.distance(camera.eye);
             let camera_distance = (raw_dist - sprite.depth_bias).max(0.0);
 
+            // Read from the flipbook so a scene looks right before its first tick, as in the editor.
+            let [u0, v0, u1, v1] =
+                world.get_strand::<FlipbookStrand>(entity).map_or(sprite.uv_rect, FlipbookStrand::current_uv_rect);
+
             sprites_25d.push(Sprite25DDrawItem {
                 entity,
                 label,
@@ -206,12 +215,15 @@ impl RenderLoom {
                 size: sprite.size,
                 pivot: sprite.pivot,
                 tint: sprite.tint,
-                uv_rect: sprite.uv_rect,
+                uv_rect: if sprite.flip_x { [u1, v0, u0, v1] } else { [u0, v0, u1, v1] },
                 world_matrix,
                 world_normal,
                 camera_distance,
                 casts_shadow: sprite.casts_shadow,
-                has_normal_map: sprite.normal_map_id.is_some(),
+                normal_map_id: sprite.normal_map_id.clone(),
+                emissive_map_id: sprite.emissive_map_id.clone(),
+                emissive_strength: sprite.emissive_strength,
+                sway: sprite.sway,
             });
         }
 
@@ -225,10 +237,20 @@ impl RenderLoom {
         let shadow_casters_count = meshes_3d.iter().filter(|m| m.casts_shadow).count()
             + sprites_25d.iter().filter(|s| s.casts_shadow).count();
 
-        let directional_lights = world
-            .query::<DirectionalLight>()
-            .map(|(_, &l)| l)
-            .collect();
+        let directional_lights: Vec<DirectionalLight> =
+            world.query::<DirectionalLight>().map(|(_, &l)| l).collect();
+        let stage = world.query::<StageStrand>().next().map(|(_, s)| s.clone());
+        // A scene without staged moods is lit by its own sun.
+        let mood = match (&stage, directional_lights.first()) {
+            (Some(stage), _) if !stage.moods.is_empty() => stage.current_mood(),
+            (_, Some(sun)) => Mood {
+                sun_color: sun.color,
+                sun_intensity: sun.intensity,
+                sun_direction: sun.direction,
+                ..Mood::default()
+            },
+            _ => Mood::default(),
+        };
 
         let point_lights = world
             .query::<PointLight>()
@@ -237,7 +259,9 @@ impl RenderLoom {
                     .get_strand::<Transform>(e)
                     .map(|t| t.translation)
                     .unwrap_or(Vec3::ZERO);
-                (pos, l)
+                // A lantern's flame sits in its housing, not at the foot of the post.
+                let flame = if world.has_strand::<LanternStrand>(e) { Vec3::Y * 1.3 } else { Vec3::ZERO };
+                (pos + flame, l)
             })
             .collect();
 
@@ -283,6 +307,9 @@ impl RenderLoom {
             fog_of_war,
             health_bars,
             entity_count: world.entity_count(),
+            mood,
+            stage,
+            shake: world.query::<CameraFollow>().map(|(_, f)| f.shake).fold(0.0, f32::max),
         }
     }
 }
@@ -322,7 +349,9 @@ pub fn compute_sprite_25d_transform(
         1.0,
     );
     let normal = (rotation * Vec3::Z).normalize_or_zero();
-    let matrix = Mat4::from_scale_rotation_translation(scale, rotation, transform.translation);
+    // The bias pulls layered cards towards the camera so they don't fight over depth.
+    let nudge = (camera.eye - transform.translation).normalize_or_zero() * sprite.depth_bias;
+    let matrix = Mat4::from_scale_rotation_translation(scale, rotation, transform.translation + nudge);
     (matrix, normal)
 }
 
@@ -333,16 +362,24 @@ mod tests {
 
     #[test]
     fn extracts_and_depth_sorts_hd2d_scene() {
-        let pattern = ScenePattern::default_hd2d_diorama("Unit Test Scene");
+        let mut pattern = ScenePattern::default_hd2d_diorama("Unit Test Scene");
+        for blueprint in &mut pattern.entities {
+            if let (Some(sprite), Some(_)) = (&mut blueprint.sprite_25d, &blueprint.flipbook) {
+                sprite.uv_rect = [0.0, 0.0, 1.0, 1.0];
+            }
+        }
         let mut world = World::new();
         pattern.weave_into_world(&mut world);
 
         let render_loom = RenderLoom::hd2d_pipeline();
         let frame = render_loom.extract_frame(&world);
 
-        assert_eq!(frame.pass_order.len(), 4);
+        assert_eq!(frame.pass_order.len(), 7);
+        assert!(frame.pass_order.iter().zip(1..).all(|(name, n)| name.starts_with(&format!("{n}_"))));
         assert_eq!(frame.meshes_3d.len(), 2);
         assert_eq!(frame.sprites_25d.len(), 3);
+        let hero = frame.sprites_25d.iter().find(|s| s.texture_id == "sprites/hero.png").unwrap();
+        assert_eq!(hero.uv_rect[2], 1.0 / 9.0, "one frame, not the whole sheet, before the first tick");
         assert!(frame.diorama_dof_enabled);
         assert_eq!(frame.shadow_casters_count, 3); // 1 3D altar + 2 shadow-casting 2.5D sprites
 

@@ -40,13 +40,19 @@
   - Uses `petgraph::graph::DiGraph` to model execution order between systems.
   - Each system declares:
     - `name`: Unique identifier.
-    - `reads`: Set of component names/types read.
-    - `writes`: Set of component names/types mutated.
-    - `after` / `before`: Explicit topological constraints.
+    - `access`: The strands it reads and writes, as Rust types. The World panics if a running system touches anything it did not declare.
+  - Ordering edges are added between systems by name. Systems without a path between them and without a shared written strand run in parallel.
   - **Tension Check (`Loom::inspect_tension`):**
     - Detects dependency cycles.
     - Detects *unconstrained data hazards* (two systems writing the same strand, or one reading and one writing, without a directed path between them in the DAG).
     - Produces a deterministic execution schedule.
+- **The Spool (`Simulation`):**
+  - Runs the Loom at 60 ticks per second whatever the frame rate, and blends poses between the last two ticks for drawing.
+  - Keeps a World snapshot every 30 ticks and the player's input for every tick, for the last 30 seconds. `unweave_to` restores the nearest snapshot and re-simulates to the requested tick.
+  - `commit_edit` drops the abandoned future and branches from the current tick (Reweave). A changed script, clip or `.vox` starts a fresh Spool, because the old inputs would no longer replay the same way.
+  - Audio and other output is not recorded: sounds are silent while scrubbing.
+- **The Stage (`StageStrand`):** mood, music track, ambience, dialogue cards, objective, prompt and boss bar. Scripts write it; rendering, HUD and audio read it.
+- **Chipping props (`ChipStrand`):** records only the carved spheres. The renderer carves them from its own copy of the voxels, so restoring the strand restores the prop.
 
 ### 3.2 `saan_render` — The Interlaced 2.5D/3D Render Graph
 
@@ -54,16 +60,46 @@
   - Rather than drawing 2D sprites as a flat overlay, `saan_render` extracts both `Mesh3D` and `Sprite25D` instances from `saan_core::World` into a unified `RenderFrame`.
   - **Billboard & Depth Interlacing:** Calculates world-space vertex positions and normals for `Sprite25D` quads based on the active `CameraRig`, sorting and interlacing them with 3D opaque and transparent geometry.
   - **Render Loom Passes:**
-    1. `ShadowMapPass`: Renders shadow casters (both 3D meshes and shadow-casting 2.5D sprites).
-    2. `OpaqueMesh3DPass`: Renders 3D environment geometry to color + depth buffers.
-    3. `Sprite25DInterlacePass`: Renders depth-tested and depth-sorted 2.5D sprites with 3D lighting and normal-mapped shading.
-    4. `DioramaPostPass`: Applies tilt-shift depth-of-field, bloom, and color grading.
+    1. `ShadowMap`: meshes and sprite cards, 2048×2048, following the camera.
+    2. `WaterMirror`: the scene reflected at half size, for ponds.
+    3. `InterlacedScene`: meshes and cutout sprites into an HDR target, lit by the sun and up to 16 point lights. Sprite normals are derived from the pixels when no normal map is given.
+    4. `WaterAndGlow`: water, orbs and particles.
+    5. `Bloom`: five levels down and up.
+    6. `TiltFocus`: separable blur by distance from the focus plane.
+    7. `CompositeAndHud`: tonemap, colour grade by mood, then the HUD, which stays sharp.
+  - Meshes and textures stay on the GPU between frames and are replaced only when their Splint's version or a prop's chips change.
+- **Budget:** 99% of frames under 10 ms at 2560×1440 on an RX 6800 XT and Ryzen 7 5800X, checked with `saan bench`.
 
-### 3.3 `saan_cli` — The Craft Station
+### 3.3 `saan_asset` — Splints
 
-- `saan init [path] [--force]`: Creates a new Saan game project with a starter HD-2D diorama scene (`scene.saan`).
-- `saan inspect [scene]`: Validates the scene pattern and checks Loom + Render Graph tension (cycles, strand conflicts, entity/component counts).
-- `saan weave [scene] [--frames N]`: Runs the Loom and Render Graph for `N` frames, printing the woven execution plan and frame extraction summary.
+Everything a scene names is a path under `assets/`. `AssetStore` loads each once and gives it a version. Files are checked for changes twice a second. A missing or broken file shows as magenta with one log line in `run` and `edit`, and fails `weave` and the tests with a full list. A sheet's normals are requested as `<path>#normal`. An Aseprite JSON beside a sheet supplies its named clips.
+
+### 3.4 `saan_script` — Rhai
+
+A script defines `on_tick(ctx)` and optionally `on_event(ctx, tag)`; both return `ctx`. `ctx` has `me`, `dt`, `pos`, `vel`, `target_pos` and `state`. Whatever a script must remember belongs in `ctx.state`, which lives in the World and so rewinds with it. Operation and expression limits stop runaway scripts.
+
+| Area | Functions |
+| :--- | :--- |
+| Warps | `weave(pattern, at)`, `find(name)`, `hero()`, `exists`, `despawn`, `pos_of`, `place` |
+| Life | `is_alive`, `health`, `revive`, `set_immune`, `enemies_alive()`, `despawn_enemies()` |
+| Movement | `steer(from, to)`, `height_at`, `ground_speed`, `ctx.walk(direction, speed)` |
+| Combat | `can_act`, `attack(e, toward)`, `shoot(owner, from, velocity, damage)` |
+| Lanterns and props | `light_lantern`, `is_lit`, `in_lantern_light`, `crack(e, offset, radius)` |
+| Feedback | `tint`, `burst`, `shake`, `sound(id)`, `emit(tag)` |
+| Player | `interact_held()`, `input_held()`, `talking()` |
+| Stage | `say`, `say_and_wait`, `mood`, `track`, `objective`, `lit_count`, `prompt`, `clear_prompt`, `boss`, `clear_boss`, `finish` |
+
+### 3.5 `saan_audio`
+
+`stage_mix` turns the `StageStrand` into volumes for music, ambience and one warm layer per lit lantern; it needs no sound device, so tests check it directly. Loops glide to their new volume, which crossfades tracks. Ids starting with `synth/` are generated rather than loaded.
+
+### 3.6 `saan_editor`
+
+`EditorState` holds everything that can be tested without a window. Undo keeps 64 World snapshots, one per drag. Play runs the real game from the edited scene and Stop restores it; saving during play writes the scene, not the fight. The scene is drawn between the panels, so the game's HUD stays visible.
+
+### 3.7 `saan_cli` — The Craft Station
+
+`init`, `inspect`, `weave`, `bench`, `run` and `edit`; see [AGENTS.md](../AGENTS.md#cli-commands-saan_cli).
 
 ---
 
@@ -73,5 +109,7 @@
 - **Math:** `glam` (SIMD-accelerated vectors, quaternions, matrices)
 - **Graph & Scheduling:** `petgraph` (DAG topological sort, reachability, cycle & hazard detection)
 - **Serialization:** `serde` + `serde_json` (for `.saan` scene patterns and inspection telemetry)
-- **Graphics (Phase 2 Windowed Backend):** `wgpu` + `winit`
+- **Graphics:** `wgpu` + `winit`; `egui` for the editor
+- **Scripting:** `rhai`
+- **Audio:** `rodio`
 - **CLI:** `clap` + `anyhow`

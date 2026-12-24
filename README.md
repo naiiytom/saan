@@ -15,44 +15,47 @@
 | Crate | Weaving Role | Description |
 | :--- | :--- | :--- |
 | `saan_core` | **The Loom** | Custom ECS (`World`, `EntityId`, `Strand`), spatial math (`glam`), DAG system scheduler (`Loom`), tension validation, Fog of War, and `.saan` scene patterns |
-| `saan_asset` | **The Thread** | Asset pipeline: Aseprite JSON spritesheet parser (`FlipbookStrand`), MagicaVoxel `.vox` greedy mesher, glTF 2.0 & Wavefront `.obj` 3D mesh loaders (`MeshAssetData`), and RGBA8 procedural texture generators |
+| `saan_asset` | **The Thread** | Asset pipeline: one `AssetStore` of Splints loaded by path under `assets/` (PNG, Aseprite JSON sheets, MagicaVoxel `.vox`, glTF 2.0, `.obj`) with hot reload and magenta placeholders for missing files |
 | `saan_spatial` | **The Space** | 2.5D/3D collision (`Collider3D`: `Aabb3D`, `CylinderY`), stair/ledge step-up, raycast camera occlusion fade, dual nav (`GridMap3D` multi-height A* & `FlowField25D`), `AgentController` squad commanding, and ARPG hitbox/hurtbox/projectile combat |
-| `saan_script` | **The Mind** | Embedded Rhai scripting engine (`ScriptStrand`, `ScriptHost`, hot-reloadable gameplay logic, unit AI, and scenario triggers) |
-| `saan_audio` | **The Resonance** | Pure-Rust `rodio` audio engine, 3D spatial (stereo-panned) SFX bus, procedural waveform synthesis fallback, and headless-safe operation |
-| `saan_render` | **The Mesh** | Hybrid 2.5D + 3D `wgpu` render graph: 2048x2048 directional depth shadow maps with 4-tap PCF, 3D meshes, depth-sorted billboard sprites, dynamic Fog of War grid texture, 3D particles, and tilt-shift DOF |
-| `saan_editor` | **The Craft Loom** | Interactive diorama editor: live entity hierarchy, strand component inspector, 3D grid tile brush, simulation controls, and `.saan` serializer |
-| `saan_cli` | **The Station** | CLI toolbelt: `saan init`, `saan inspect`, `saan weave`, `saan run`, `saan edit` |
+| `saan_script` | **The Mind** | Embedded Rhai scripting engine: enemies, encounters, dialogue, lighting mood and music are all scripts, hot-reloaded and rewindable |
+| `saan_audio` | **The Resonance** | Pure-Rust `rodio` audio engine: crossfading music, layered ambience, stereo-panned SFX, small synthesised effects, and silent operation without a sound device |
+| `saan_render` | **The Mesh** | Hybrid 2.5D + 3D HDR `wgpu` render graph: soft shadow maps, lit pixel sprites, 16 point lights, reflective water, swaying foliage, bloom, tilt-focus blur, colour grading, and the paper-styled in-game HUD |
+| `saan_editor` | **The Craft Loom** | Interactive diorama editor: outliner, strand inspector, prefab palette, tile brush, move/rotate/scale gizmos, mood studio, Loom panel, play-in-place, and a Spool timeline to scrub and branch recent play |
+| `saan_cli` | **The Station** | CLI toolbelt: `saan init`, `saan inspect`, `saan weave`, `saan run`, `saan edit`, `saan bench` |
 
 ---
 
 ## Quick Start
 
 ```powershell
-# Build the workspace
-cargo build
+# Play "Lanterns of the Woven Shrine", the Saan 1.0 slice
+cargo run --release -p saan_cli -- run
 
-# Run all 23 unit & integration tests across all 8 crates
+# Open it in the Saan Craft Editor
+cargo run --release -p saan_cli -- edit
+
+# Run every test, including full playthroughs of the slice
 cargo test --workspace
-
-# 1. Initialize the complete Diorama Sandbox scene (.saan)
-cargo run -p saan_cli -- init my-diorama --template diorama_sandbox
-
-# 2. Inspect the scene & validate Loom DAG tension (validating all 11 Weft systems)
-cargo run -p saan_cli -- inspect my-diorama/scene.saan
-
-# 3. Weave (simulate Loom systems, collisions, audio cues, and render batches headless)
-cargo run -p saan_cli -- weave my-diorama/scene.saan --frames 3
-
-# 4. Run the interactive winit + wgpu HD-2D & 3D viewport!
-#    Controls: WASD/Arrows to pan, Q/E to orbit, R/F to zoom, Space to pause, Esc to quit
-#    Woven Inspector: Tab/F1 to toggle HUD, 1/2 to cycle entity, [/] DOF focus, -/= blur, ,/. sun light
-cargo run -p saan_cli -- run my-diorama/scene.saan
-
-# 5. Launch the Saan Craft Editor (hierarchy, strand inspector, tile brush, .saan save)
-#    Controls: Tab to cycle tool, T to cycle tile brush, P to paint tile, 1..3 to spawn prefabs
-#              I/J/K/L to move selected entity, Space to play/pause simulation, S to save scene
-cargo run -p saan_cli -- edit my-diorama/scene.saan
 ```
+
+**Playing:** WASD/arrows move, J/Z attack, K/Shift dash, L/X spirit orb, H talk and light lanterns (hold), Q/E orbit, R/F zoom, Space pause, Esc quit. Tab/F1 opens the Woven Inspector.
+
+**Editing:** Tab cycles tools, T the tile type, P paints, 1..3 spawn prefabs, I/J/K/L nudge, D duplicates, Del deletes, Z/Y undo and redo, S saves. Space plays and pauses in place; Esc stops and returns to the scene as you left it.
+
+```powershell
+# Start your own scene, check its Loom, and step it without a window
+cargo run -p saan_cli -- init my-diorama --template diorama_sandbox
+cargo run -p saan_cli -- inspect my-diorama/scene.saan
+cargo run -p saan_cli -- weave my-diorama/scene.saan --frames 60
+
+# Play the slice to dawn without a window; fails if it cannot be finished or an asset is missing
+cargo run --release -p saan_cli -- weave
+
+# Measure frame times; fails if more than 1% of frames take over 10 ms
+cargo run --release -p saan_cli -- bench --width 2560 --height 1440 --budget-ms 10
+```
+
+Scenes find their files in the nearest `assets/` folder above the scene file, or above the working directory. All shipped art and audio is CC0; sources are in [assets/credits.json](assets/credits.json).
 
 ---
 
@@ -60,7 +63,7 @@ cargo run -p saan_cli -- edit my-diorama/scene.saan
 
 - [Technical Specifications](docs/TECHNICAL_SPECIFICATIONS.md)
 - [Roadmap](docs/ROADMAP.md)
-- [Phase 1 Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
+- [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
 
 ## License
 

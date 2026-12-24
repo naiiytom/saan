@@ -1,13 +1,14 @@
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use petgraph::algo::{has_path_connecting, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::ecs::World;
+use crate::ecs::{Access, World};
 use crate::strands::{
-    AudioEmitter3D, CameraRig, EventWeftStrand, FlipbookStrand, FogOfWarStrand, GameplayEvent,
+    AudioEmitter3D, CameraFollow, CameraRig, EventWeftStrand, FlipbookStrand, FogOfWarStrand, GameplayEvent,
     InputStrand, NameStrand, ParticleEmitter3D, Sprite25D, Transform, Velocity,
 };
 
@@ -16,14 +17,13 @@ pub trait WeftSystem: Send + Sync {
     /// Unique identifier of this system in the Loom.
     fn name(&self) -> &'static str;
 
-    /// Strand names read by this system.
-    fn reads(&self) -> &[&'static str] {
-        &[]
-    }
+    /// Strands this system reads and writes. The Loom enforces the declaration while the system runs.
+    fn access(&self) -> Access;
 
-    /// Strand names mutated/written by this system.
-    fn writes(&self) -> &[&'static str] {
-        &[]
+    /// Whether the system acts on the outside world (such as playing sound).
+    /// The Spool skips these when it re-simulates old ticks.
+    fn has_outside_effects(&self) -> bool {
+        false
     }
 
     /// Execute one frame pass over the [`World`].
@@ -36,6 +36,14 @@ pub struct WeftNode {
     pub name: String,
     pub reads: BTreeSet<String>,
     pub writes: BTreeSet<String>,
+    /// Muted systems keep their place in the DAG but do not run.
+    pub muted: bool,
+}
+
+struct WovenSystem {
+    name: &'static str,
+    access: Arc<Access>,
+    system: Box<dyn WeftSystem>,
 }
 
 /// Kind of data hazard detected when two systems touch the same strand without an ordering path.
@@ -86,7 +94,10 @@ pub enum LoomError {
 pub struct Loom {
     graph: DiGraph<WeftNode, ()>,
     nodes_by_name: HashMap<String, NodeIndex>,
-    systems: HashMap<NodeIndex, Box<dyn WeftSystem>>,
+    /// Indexed by `NodeIndex`; nodes are never removed.
+    systems: Vec<WovenSystem>,
+    /// Batches of systems that may run side by side, rebuilt after the DAG changes.
+    batches: Option<Vec<Vec<usize>>>,
 }
 
 impl Loom {
@@ -110,6 +121,8 @@ impl Loom {
         loom.add_ordering("camera_orbit_input", "positional_audio_3d")
             .expect("Failed to order camera_orbit_input -> positional_audio_3d");
 
+        loom.add_system(crate::stage::StageWeftSystem)
+            .expect("Failed to register StageWeftSystem");
         loom.add_system(ParticleSimulationWeftSystem)
             .expect("Failed to register ParticleSimulationWeftSystem");
         loom.add_system(FogOfWarWeftSystem)
@@ -129,20 +142,24 @@ impl Loom {
 
     /// Adds a [`WeftSystem`] node to the Loom DAG.
     pub fn add_system<S: WeftSystem + 'static>(&mut self, system: S) -> Result<NodeIndex, LoomError> {
-        let name = system.name().to_string();
+        let static_name = system.name();
+        let name = static_name.to_string();
         if self.nodes_by_name.contains_key(&name) {
             return Err(LoomError::DuplicateSystem(name));
         }
 
+        let access = Arc::new(system.access());
         let node_meta = WeftNode {
             name: name.clone(),
-            reads: system.reads().iter().map(|s| (*s).to_string()).collect(),
-            writes: system.writes().iter().map(|s| (*s).to_string()).collect(),
+            reads: access.reads.keys().map(|s| (*s).to_string()).collect(),
+            writes: access.writes.keys().map(|s| (*s).to_string()).collect(),
+            muted: false,
         };
 
         let idx = self.graph.add_node(node_meta);
         self.nodes_by_name.insert(name, idx);
-        self.systems.insert(idx, Box::new(system));
+        self.systems.push(WovenSystem { name: static_name, access, system: Box::new(system) });
+        self.batches = None;
         Ok(idx)
     }
 
@@ -159,7 +176,63 @@ impl Loom {
 
         if !self.graph.contains_edge(from, to) {
             self.graph.add_edge(from, to, ());
+            self.batches = None;
         }
+        Ok(())
+    }
+
+    /// Every system and its direct successors, in registration order (for the editor's DAG view).
+    pub fn nodes(&self) -> Vec<(WeftNode, Vec<String>)> {
+        self.graph
+            .node_indices()
+            .map(|i| {
+                let next = self.graph.neighbors(i).map(|n| self.graph[n].name.clone()).collect();
+                (self.graph[i].clone(), next)
+            })
+            .collect()
+    }
+
+    /// Mutes or unmutes a system. Returns `false` if no system has that name.
+    pub fn set_muted(&mut self, name: &str, muted: bool) -> bool {
+        let Some(&idx) = self.nodes_by_name.get(name) else {
+            return false;
+        };
+        self.graph[idx].muted = muted;
+        true
+    }
+
+    /// Names of the systems in each parallel batch, in execution order.
+    pub fn batch_names(&mut self) -> Result<Vec<Vec<&'static str>>, LoomError> {
+        self.weave_batches()?;
+        let batches = self.batches.as_deref().unwrap_or_default();
+        Ok(batches.iter().map(|b| b.iter().map(|&i| self.systems[i].name).collect()).collect())
+    }
+
+    /// Groups systems into batches: each goes in the first batch after everything it depends on or clashes with.
+    fn weave_batches(&mut self) -> Result<(), LoomError> {
+        if self.batches.is_some() {
+            return Ok(());
+        }
+        let order = toposort(&self.graph, None).map_err(|_| LoomError::CycleDetected)?;
+        let mut level = vec![0usize; self.systems.len()];
+        let mut batches: Vec<Vec<usize>> = Vec::new();
+        for (pos, &idx) in order.iter().enumerate() {
+            let i = idx.index();
+            level[i] = order[..pos]
+                .iter()
+                .filter(|&&earlier| {
+                    self.graph.contains_edge(earlier, idx)
+                        || self.systems[earlier.index()].access.conflicts_with(&self.systems[i].access)
+                })
+                .map(|earlier| level[earlier.index()] + 1)
+                .max()
+                .unwrap_or(0);
+            if batches.len() <= level[i] {
+                batches.resize_with(level[i] + 1, Vec::new);
+            }
+            batches[level[i]].push(i);
+        }
+        self.batches = Some(batches);
         Ok(())
     }
 
@@ -237,15 +310,53 @@ impl Loom {
         }
     }
 
-    /// Executes one full frame across all systems in topological order.
+    /// Executes one full tick. Systems that share no written Strand run side by side.
     pub fn step(&mut self, world: &mut World, dt: f32) -> Result<Vec<String>, LoomError> {
-        let sorted = toposort(&self.graph, None).map_err(|_| LoomError::CycleDetected)?;
-        let mut executed = Vec::with_capacity(sorted.len());
+        self.step_with(world, dt, false)
+    }
 
-        for idx in sorted {
-            let sys = self.systems.get_mut(&idx).expect("Missing system for node");
-            executed.push(sys.name().to_string());
-            sys.weave(world, dt);
+    /// Re-executes a recorded tick without sound or other outside effects.
+    pub fn replay_step(&mut self, world: &mut World, dt: f32) -> Result<Vec<String>, LoomError> {
+        self.step_with(world, dt, true)
+    }
+
+    fn step_with(&mut self, world: &mut World, dt: f32, replay: bool) -> Result<Vec<String>, LoomError> {
+        self.weave_batches()?;
+        for (_, bus) in world.query_mut::<EventWeftStrand>() {
+            bus.begin_tick();
+        }
+
+        let mut executed = Vec::with_capacity(self.systems.len());
+        for batch in self.batches.as_deref().unwrap_or_default() {
+            let mut active: Vec<&mut WovenSystem> = self
+                .systems
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, sys)| {
+                    batch.contains(i)
+                        && !self.graph[NodeIndex::new(*i)].muted
+                        && !(replay && sys.system.has_outside_effects())
+                })
+                .map(|(_, sys)| sys)
+                .collect();
+            executed.extend(active.iter().map(|sys| sys.name.to_string()));
+
+            if let [only] = active.as_mut_slice() {
+                world.set_guard(Some((only.name, Arc::clone(&only.access))));
+                only.system.weave(world, dt);
+                world.set_guard(None);
+                continue;
+            }
+
+            let mut forks: Vec<World> = active.iter().map(|sys| world.fork(sys.name, &sys.access)).collect();
+            rayon::scope(|scope| {
+                for (sys, fork) in active.iter_mut().zip(forks.iter_mut()) {
+                    scope.spawn(move |_| sys.system.weave(fork, dt));
+                }
+            });
+            for fork in forks {
+                world.join(fork);
+            }
         }
 
         Ok(executed)
@@ -260,12 +371,8 @@ impl WeftSystem for VelocityKinematicsSystem {
         "velocity_kinematics"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["Velocity"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["Transform"]
+    fn access(&self) -> Access {
+        Access::new().reads::<Velocity>().writes::<Transform>()
     }
 
     fn weave(&mut self, world: &mut World, dt: f32) {
@@ -293,12 +400,8 @@ impl WeftSystem for CameraOrbitWeftSystem {
         "camera_orbit_input"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["InputStrand"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["CameraRig"]
+    fn access(&self) -> Access {
+        Access::new().reads::<InputStrand>().reads::<CameraFollow>().writes::<CameraRig>()
     }
 
     fn weave(&mut self, world: &mut World, dt: f32) {
@@ -306,6 +409,8 @@ impl WeftSystem for CameraOrbitWeftSystem {
             return;
         };
 
+        // A following camera gets its position from its target, so input only orbits and zooms it.
+        let follows = world.query::<CameraFollow>().next().is_some();
         for (_, cam) in world.query_mut::<CameraRig>() {
             let offset = cam.eye - cam.target;
             let yaw = input.orbit_yaw * dt;
@@ -317,7 +422,11 @@ impl WeftSystem for CameraOrbitWeftSystem {
 
             let forward_flat = glam::Vec3::new(-rotated_offset.x, 0.0, -rotated_offset.z).normalize_or_zero();
             let right_flat = forward_flat.cross(glam::Vec3::Y).normalize_or_zero();
-            let pan = (right_flat * input.move_axis.x + forward_flat * input.move_axis.z) * 6.0 * dt;
+            let pan = if follows {
+                glam::Vec3::ZERO
+            } else {
+                (right_flat * input.move_axis.x + forward_flat * input.move_axis.z) * 6.0 * dt
+            };
 
             let zoom_scale = (1.0 - input.zoom_delta * dt).clamp(0.8, 1.25);
             cam.target += pan;
@@ -334,12 +443,8 @@ impl WeftSystem for FlipbookAnimationWeftSystem {
         "flipbook_sprite_animation"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["FlipbookStrand"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["FlipbookStrand", "Sprite25D"]
+    fn access(&self) -> Access {
+        Access::new().writes::<FlipbookStrand>().writes::<Sprite25D>()
     }
 
     fn weave(&mut self, world: &mut World, dt: f32) {
@@ -383,12 +488,8 @@ impl WeftSystem for PositionalAudioWeftSystem {
         "positional_audio_3d"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["CameraRig", "NameStrand", "Transform"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["AudioEmitter3D", "EventWeftStrand"]
+    fn access(&self) -> Access {
+        Access::new().reads::<CameraRig>().reads::<NameStrand>().reads::<Transform>().writes::<AudioEmitter3D>().writes::<EventWeftStrand>()
     }
 
     fn weave(&mut self, world: &mut World, _dt: f32) {
@@ -432,14 +533,17 @@ impl WeftSystem for PositionalAudioWeftSystem {
                 [left, right_g]
             };
 
-            computed.push((entity, label, emitter.sound_id.clone(), stereo_gain));
+            let was_audible = emitter.current_stereo_gain.iter().any(|g| *g > 0.01);
+            computed.push((entity, label, emitter.sound_id.clone(), stereo_gain, was_audible));
         }
 
-        for (entity, label, sound_id, gain) in computed {
+        for (entity, label, sound_id, gain, was_audible) in computed {
             if let Some(emitter) = world.get_strand_mut::<AudioEmitter3D>(entity) {
                 emitter.current_stereo_gain = gain;
             }
-            if (gain[0] > 0.01 || gain[1] > 0.01)
+            // One cue when the emitter comes into earshot, not one per tick.
+            if !was_audible
+                && (gain[0] > 0.01 || gain[1] > 0.01)
                 && let Some((_, bus)) = world.query_mut::<EventWeftStrand>().next()
             {
                 bus.publish(GameplayEvent::AudioCue {
@@ -460,12 +564,8 @@ impl WeftSystem for ParticleSimulationWeftSystem {
         "particle_simulation_weft"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["Transform"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["ParticleEmitter3D"]
+    fn access(&self) -> Access {
+        Access::new().reads::<Transform>().writes::<ParticleEmitter3D>()
     }
 
     fn weave(&mut self, world: &mut World, dt: f32) {
@@ -496,12 +596,8 @@ impl WeftSystem for FogOfWarWeftSystem {
         "fog_of_war_update"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["Transform"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["FogOfWarStrand"]
+    fn access(&self) -> Access {
+        Access::new().reads::<Transform>().writes::<FogOfWarStrand>()
     }
 
     fn weave(&mut self, world: &mut World, _dt: f32) {
@@ -535,8 +631,8 @@ mod tests {
         fn name(&self) -> &'static str {
             "read_transform"
         }
-        fn reads(&self) -> &[&'static str] {
-            &["Transform"]
+        fn access(&self) -> Access {
+            Access::new().reads::<Transform>()
         }
         fn weave(&mut self, _world: &mut World, _dt: f32) {}
     }
@@ -628,5 +724,54 @@ mod tests {
 
         let bus = world.get_strand::<EventWeftStrand>(bus_e).unwrap();
         assert_eq!(bus.current_events.len(), 1);
+    }
+
+    struct Undeclared;
+    impl WeftSystem for Undeclared {
+        fn name(&self) -> &'static str {
+            "undeclared"
+        }
+        fn access(&self) -> Access {
+            Access::new().reads::<Velocity>()
+        }
+        fn weave(&mut self, world: &mut World, _dt: f32) {
+            let _ = world.query::<Transform>().count();
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "read Transform without declaring it")]
+    fn undeclared_access_fails_loudly() {
+        let mut loom = Loom::new();
+        loom.add_system(Undeclared).unwrap();
+        loom.step(&mut World::new(), 0.016).unwrap();
+    }
+
+    #[test]
+    fn parallel_batches_match_one_system_at_a_time() {
+        let scene = crate::ScenePattern::arpg_shrine_clash("Parallel");
+        let run = |serial: bool| {
+            let mut world = World::new();
+            scene.weave_into_world(&mut world);
+            let mut loom = Loom::with_default_gameplay();
+            assert!(loom.batch_names().unwrap().iter().any(|b| b.len() > 1), "nothing runs in parallel");
+            if serial {
+                let split = loom.batches.take().unwrap().into_iter().flatten().map(|i| vec![i]).collect();
+                loom.batches = Some(split);
+            }
+            for _ in 0..120 {
+                loom.step(&mut world, 1.0 / 60.0).unwrap();
+            }
+            world.state_hash()
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn muted_systems_do_not_run() {
+        let mut loom = Loom::with_default_gameplay();
+        assert!(loom.set_muted("velocity_kinematics", true));
+        let executed = loom.step(&mut World::new(), 0.016).unwrap();
+        assert!(!executed.iter().any(|n| n == "velocity_kinematics"));
     }
 }

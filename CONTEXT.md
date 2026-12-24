@@ -46,6 +46,10 @@ _Avoid_: Rewind, Rollback, TimeTravel
 Resuming forward simulation from an Unwoven frame after mutating a Strand, Pattern, or script to explore a new branch of behavior.
 _Avoid_: Resimulate, ReplayForward
 
+**Splint**:
+An engine-ready texture, sheet or mesh produced by a Shaver, identified by its source path.
+_Avoid_: Resource, AssetHandle
+
 ### Rendering & Combat
 
 **Interlacing**:

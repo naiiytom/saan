@@ -17,19 +17,19 @@ This file gives AI agents working on this repo the context they need to contribu
 
 - `docs/TECHNICAL_SPECIFICATIONS.md` — architecture reference, weaving metaphor mapping, core components, and tech stack
 - `docs/ROADMAP.md` — phased delivery plan for the Saan 2.5D/3D Game Engine
-- `docs/IMPLEMENTATION_PLAN.md` — detailed work breakdown for Phase 1 (The Loom ECS, DAG Scheduler, Scene Pattern, and HD-2D Render Graph foundation)
+- `docs/IMPLEMENTATION_PLAN.md` — work breakdown and checks for Phase 1 and for Saan 1.0
 
 ## Architecture
 
 ```
 saan_core     (The Loom)       — Custom ECS (Warp/Entities, Strands/Components), Weft DAG scheduler, Transform/Math, Scene Pattern (.saan), Fog of War, Particles
-saan_asset    (The Thread)     — Asset loaders (Aseprite JSON, Wavefront OBJ, RGBA8 sprite generation)
+saan_asset    (The Thread)     — Asset loaders (PNG, Aseprite JSON, .vox, glTF, OBJ) behind one hot-reloading `AssetStore` of Splints
 saan_spatial  (The Space)      — 3D collision (AABB/Cylinder), stair step-up, raycast occlusion fade, dual nav (GridMap3D & FlowField25D), agent commanding
-saan_script   (The Mind)       — Embedded Rhai scripting engine (ScriptStrand, ScriptHost, hot-reloadable gameplay logic)
-saan_audio    (The Resonance)  — Rodio-backed 3D spatial (stereo-panned) SFX engine, procedural waveform synthesis fallback, headless-safe
-saan_render   (The Mesh)       — Hybrid HD-2D billboard sprites + 3D meshes, directional hardware depth shadows, Fog of War, tilt-shift DOF post-processing
-saan_editor   (The Craft Loom) — Integrated diorama editor (entity hierarchy, strand inspector, 3D grid tile brush, .saan save)
-saan_cli      (The Station)    — CLI toolbelt (`saan init`, `saan inspect`, `saan weave`, `saan run`, `saan edit`)
+saan_script   (The Mind)       — Embedded Rhai scripting engine; encounters, AI, dialogue and moods are scripts (API in `src/api.rs`)
+saan_audio    (The Resonance)  — Rodio-backed music crossfades, ambience layers and stereo-panned SFX (`synth/*` ids are generated), headless-safe
+saan_render   (The Mesh)       — HDR HD-2D render graph, in-game HUD, `GameSession` (sim + scripts + assets + audio) and the `Autoplayer` used by playthrough tests
+saan_editor   (The Craft Loom) — Integrated diorama editor (authoring tools, play-in-place, Spool scrubber, Loom panel, mood studio)
+saan_cli      (The Station)    — CLI toolbelt (`saan init`, `saan inspect`, `saan weave`, `saan run`, `saan edit`, `saan bench`)
 ```
 
 ## Core Concepts in `saan_core`
@@ -39,11 +39,18 @@ saan_cli      (The Station)    — CLI toolbelt (`saan init`, `saan inspect`, `s
    - Query API for fetching entities with combinations of 2.5D and 3D `Strand` components (e.g., `Transform`, `Velocity`, `Sprite25D`, `Mesh3D`, `CameraRig`, `PointLight`, `FogOfWarStrand`, `ParticleEmitter3D`).
 
 2. **`WeftSystem` & `Loom` (The Weft & Scheduler):**
-   - Systems declare their read/write component access (`reads()`, `writes()`) and explicit ordering dependencies.
+   - Systems declare the strands they touch with typed `access()`; touching anything undeclared panics while the system runs. Hazard-free systems run in parallel.
    - `Loom` builds a `petgraph` DAG of systems and render passes, validates **Tension** (detecting cycles or conflicting read/write access on the same strand without an ordering edge), and executes systems in deterministic topological order.
 
 3. **`Pattern` (`.saan` Scene Format):**
    - Serializable JSON scene format describing entities and their interwoven strands. Supports hydration into `World` and extraction from `World` back to `.saan`.
+
+4. **`Simulation` (The Spool):**
+   - Steps the World at a fixed 60 ticks per second and records 30 seconds of play. `unweave_to` goes back, `commit_edit` branches from there.
+   - All gameplay state must live in the World, with no clocks, unseeded randomness or hash-order iteration in systems, or replays diverge. Playthrough tests compare `World::state_hash`.
+
+5. **`StageStrand`:**
+   - The mood, music track, ambience, dialogue, objective and prompts of a scene. Scripts write it; the renderer, HUD and audio only read it.
 
 ## Core Concepts in `saan_render`
 
@@ -51,17 +58,20 @@ saan_cli      (The Station)    — CLI toolbelt (`saan init`, `saan inspect`, `s
    - Unifies 2D sprites (`Sprite25D` with billboard modes: `WorldPlane`, `CylindricalY`, `Spherical`, normal maps, depth offset, and shadow casting) and 3D geometry (`Mesh3D`, `Material3D`) in a single depth-buffered pipeline.
 2. **Tactical Rendering Loom:**
    - Built-in render passes woven as a DAG:
-     `ShadowMapPass` (2048x2048 depth with 4-tap PCF) → `Opaque3DPass` → `Interlace25DPass` (depth-sorted/alpha-tested 2.5D sprites + 3D lighting + dynamic Fog of War 2D texture) → `PostProcessPass` (tilt-shift DOF, bloom, vignette for diorama aesthetics).
+     shadow map → water mirror → interlaced meshes and sprites → water and glow → bloom → tilt focus → composite (tonemap, grade, HUD). The HUD is drawn after the blur, so it stays sharp.
 
 ## CLI Commands (`saan_cli`)
 
 | Command | Status | Description |
 |---|---|---|
-| `saan init [path] [--template diorama_sandbox] [--force]` | Implemented | Scaffolds a new Saan scene pattern (default or diorama sandbox) |
-| `saan inspect [scene]` | Implemented | Checks "tension" on the Loom DAG (validating all 11 systems) and scene strands |
-| `saan weave [scene] [--frames N] [--dt DT]` | Implemented | Steps the Loom + Render Graph headless for verification & frame telemetry |
-| `saan run [scene] [--width W] [--height H]` | Implemented | Opens interactive `winit` + `wgpu` window running the scene |
-| `saan edit [scene] [--width W] [--height H]` | Implemented | Opens interactive Saan Craft Editor (hierarchy, inspector, tile brush, .saan save) |
+| `saan init [path] [--template T] [--force]` | Implemented | Scaffolds a scene (`arpg_clash`, `diorama_sandbox` or `default`) |
+| `saan inspect [scene]` | Implemented | Checks "tension" on the Loom DAG and counts the scene's strands |
+| `saan weave [scene] [--frames N]` | Implemented | Without `--frames`, plays a staged scene to its end headless and fails if it cannot; with it, steps N ticks without input. Fails on any missing asset |
+| `saan bench [scene] [--width W] [--height H] [--budget-ms MS]` | Implemented | Plays the scene offscreen and fails if more than 1% of frames exceed the budget |
+| `saan run [scene] [--width W] [--height H]` | Implemented | Opens the interactive game window |
+| `saan edit [scene] [--width W] [--height H]` | Implemented | Opens the Saan Craft Editor |
+
+With no scene given, commands use `scene.saan` here or else `assets/scenes/lanterns_of_the_woven_shrine.saan`.
 
 ## Running Locally
 

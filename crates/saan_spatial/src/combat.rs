@@ -8,10 +8,22 @@
 
 use glam::{Vec2, Vec3, Vec4};
 use saan_core::{
-    ActionState, ActionStateStrand, BillboardMode, CameraRig, CombatShape, EntityId,
-    EventWeftStrand, FlipbookStrand, GameplayEvent, HealthStrand, HitboxStrand, HurtboxStrand,
-    InputStrand, NameStrand, PointLight, Sprite25D, Transform, Velocity, WeftSystem, World,
+    Access, ActionState, ActionStateStrand, BillboardMode, CameraFollow, CameraRig, ChipStrand, Collider3D,
+    CombatShape, EntityId, EventWeftStrand, FlipbookStrand, GameplayEvent, HealthStrand, HitboxStrand,
+    HurtboxStrand, InputStrand, LanternStrand, LifetimeStrand, Mesh3D, MeshPrimitive, NameStrand, ParticleData,
+    ParticleEmitter3D, PointLight, Sprite25D, StageStrand, Transform, Velocity, WeftSystem, World,
 };
+
+const DASH_COOLDOWN: f32 = 0.45;
+const SPELL_COOLDOWN: f32 = 0.6;
+/// Poise above this shrinks knockback in proportion.
+const NORMAL_POISE: f32 = 10.0;
+/// Bodies this heavy are not interrupted by hits.
+const UNSTAGGERED_POISE: f32 = 50.0;
+/// How long a defeated enemy takes to fade away.
+const FADE_SECONDS: f32 = 0.6;
+/// Each chip rebuilds the prop's mesh, so a prop stops taking new ones here.
+const MAX_CHIPS: usize = 24;
 
 /// Evaluates whether two combat shapes overlap in 3D world space.
 pub fn combat_shapes_overlap(shape_a: &CombatShape, pos_a: Vec3, shape_b: &CombatShape, pos_b: Vec3) -> bool {
@@ -51,7 +63,7 @@ pub fn combat_shapes_overlap(shape_a: &CombatShape, pos_a: Vec3, shape_b: &Comba
     }
 }
 
-/// Spawns a transient melee attack hitbox in front of the attacking entity.
+/// Spawns a transient melee attack hitbox, drawn as a slash arc, in front of the attacking entity.
 pub fn spawn_melee_hitbox(
     world: &mut World,
     owner: EntityId,
@@ -60,35 +72,99 @@ pub fn spawn_melee_hitbox(
     facing: Vec2,
     combo_index: u32,
 ) -> EntityId {
-    let hitbox_entity = world.spawn();
+    let (power, reach) = world
+        .get_strand::<ActionStateStrand>(owner)
+        .map_or((1.0, 1.0), |a| (a.attack_power, a.attack_reach));
+    let mirrored = world.get_strand::<Sprite25D>(owner).is_some_and(|s| s.flip_x);
     let facing_norm = facing.normalize_or_zero();
     let forward_3d = Vec3::new(facing_norm.x, 0.0, facing_norm.y);
-    let hit_pos = owner_pos + forward_3d * 1.1 + Vec3::new(0.0, 0.4, 0.0);
+    let hit_pos = owner_pos + forward_3d * 1.1 * reach + Vec3::new(0.0, 0.4, 0.0);
 
-    let damage = 20.0 + (combo_index as f32) * 10.0;
+    let damage = (20.0 + (combo_index as f32) * 10.0) * power;
     let knockback_mag = 6.0 + (combo_index as f32) * 2.5;
     let knockback = forward_3d * knockback_mag + Vec3::new(0.0, 1.5, 0.0);
-    let radius = 0.9 + (combo_index as f32) * 0.15;
+    let radius = (0.9 + (combo_index as f32) * 0.15) * reach;
 
     let hitbox = HitboxStrand::new(
         owner,
         team,
         damage,
         knockback,
-        CombatShape::CylinderY { radius, height: 1.2 },
+        CombatShape::CylinderY { radius, height: 1.2 * reach },
         0.14, // Brief 140ms hitbox window
     );
 
+    let hitbox_entity = world.spawn();
     world
         .weave_strand(hitbox_entity, NameStrand(format!("melee_hitbox_combo_{combo_index}")))
         .weave_strand(hitbox_entity, Transform::from_xyz(hit_pos.x, hit_pos.y, hit_pos.z))
-        .weave_strand(hitbox_entity, hitbox);
-
+        .weave_strand(hitbox_entity, hitbox)
+        .weave_strand(
+            hitbox_entity,
+            Sprite25D {
+                texture_id: "sprites/slash.png".to_string(),
+                size: Vec2::splat(radius * 1.9),
+                pivot: Vec2::new(0.5, 0.3),
+                casts_shadow: false,
+                tint: if team == 0 { Vec4::ONE } else { Vec4::new(0.85, 0.45, 1.0, 1.0) },
+                depth_bias: 0.3,
+                emissive_strength: 1.6,
+                flip_x: mirrored,
+                ..Default::default()
+            },
+        );
     hitbox_entity
 }
 
-/// Spawns a ranged spell projectile orb that flies along `facing`, illuminates the scene with a dynamic `PointLight`,
-/// and damages/knocks back the first enemy hurtbox it hits.
+/// A glowing orb that damages the first hurtbox it meets and stops at walls.
+#[derive(Debug, Clone, Copy)]
+pub struct Projectile {
+    pub team: u8,
+    pub origin: Vec3,
+    pub velocity: Vec3,
+    pub damage: f32,
+    pub radius: f32,
+    pub lifetime: f32,
+    pub color: Vec3,
+    pub texture: &'static str,
+}
+
+pub fn spawn_projectile(world: &mut World, owner: EntityId, shot: Projectile) -> EntityId {
+    let mut hitbox = HitboxStrand::new(
+        owner,
+        shot.team,
+        shot.damage,
+        Vec3::new(shot.velocity.x, 0.0, shot.velocity.z).normalize_or_zero() * 6.0 + Vec3::Y,
+        CombatShape::Sphere { radius: shot.radius },
+        shot.lifetime,
+    );
+    hitbox.destroy_on_hit = true;
+
+    let orb = world.spawn();
+    world
+        .weave_strand(orb, NameStrand("projectile_orb".to_string()))
+        .weave_strand(orb, Transform { translation: shot.origin, ..Default::default() })
+        .weave_strand(orb, Velocity { linear: shot.velocity, angular_y: 0.0 })
+        .weave_strand(orb, hitbox)
+        .weave_strand(
+            orb,
+            Sprite25D {
+                texture_id: shot.texture.to_string(),
+                size: Vec2::splat(shot.radius * 1.3),
+                pivot: Vec2::new(0.5, 0.5),
+                billboard: BillboardMode::Spherical,
+                casts_shadow: false,
+                tint: shot.color.lerp(Vec3::ONE, 0.4).extend(1.0),
+                depth_bias: 0.02,
+                emissive_strength: 2.5,
+                ..Default::default()
+            },
+        )
+        .weave_strand(orb, PointLight { color: shot.color, intensity: 3.0, radius: 4.0 });
+    orb
+}
+
+/// Spawns the hero's spirit orb flying along `facing`.
 pub fn spawn_spell_projectile(
     world: &mut World,
     owner: EntityId,
@@ -96,61 +172,98 @@ pub fn spawn_spell_projectile(
     owner_pos: Vec3,
     facing: Vec2,
 ) -> EntityId {
-    let orb = world.spawn();
-    let dir2 = if facing.length_squared() > 1e-4 {
-        facing.normalize()
-    } else {
-        Vec2::new(0.0, -1.0)
-    };
+    let dir2 = if facing.length_squared() > 1e-4 { facing.normalize() } else { Vec2::new(0.0, -1.0) };
     let forward = Vec3::new(dir2.x, 0.0, dir2.y);
-    let start_pos = owner_pos + forward * 0.9 + Vec3::new(0.0, 0.9, 0.0);
-    let speed = 13.0;
-
-    let mut hitbox = HitboxStrand::new(
+    spawn_projectile(
+        world,
         owner,
-        team,
-        35.0,
-        forward * 8.0 + Vec3::new(0.0, 1.2, 0.0),
-        CombatShape::Sphere { radius: 0.55 },
-        1.6,
-    );
-    hitbox.destroy_on_hit = true;
+        Projectile {
+            team,
+            origin: owner_pos + forward * 0.9 + Vec3::new(0.0, 0.9, 0.0),
+            velocity: forward * 13.0,
+            damage: 35.0,
+            radius: 0.55,
+            lifetime: 1.6,
+            color: Vec3::new(0.35, 0.85, 1.0),
+            texture: "sprites/spirit_wisp.png",
+        },
+    )
+}
 
+/// Throws a one-off burst of glowing or stone particles from `origin`.
+pub fn spawn_burst(world: &mut World, origin: Vec3, color: [f32; 4], count: usize, speed: f32) -> EntityId {
+    let particles = (0..count)
+        .map(|i| {
+            // Golden-angle spread: even, and identical on every replay.
+            let angle = i as f32 * 2.399_963;
+            let lift = (i as f32 * 0.618).fract();
+            let life = 0.45 + lift * 0.4;
+            ParticleData {
+                position: origin,
+                velocity: Vec3::new(angle.cos(), 0.6 + lift, angle.sin()) * speed * (0.5 + 0.5 * lift),
+                lifetime_left: life,
+                max_lifetime: life,
+                size: 0.08 + 0.07 * (i as f32 * 0.37).fract(),
+                color,
+            }
+        })
+        .collect();
+    let burst = world.spawn();
     world
-        .weave_strand(orb, NameStrand("spirit_spell_orb".to_string()))
-        .weave_strand(orb, Transform::from_xyz(start_pos.x, start_pos.y, start_pos.z))
+        .weave_strand(burst, NameStrand("burst".to_string()))
+        .weave_strand(burst, Transform { translation: origin, ..Default::default() })
         .weave_strand(
-            orb,
-            Velocity {
-                linear: forward * speed,
-                angular_y: 0.0,
+            burst,
+            ParticleEmitter3D {
+                emission_rate: 0.0,
+                gravity: Vec3::new(0.0, -9.0, 0.0),
+                start_color: color,
+                end_color: [color[0], color[1], color[2], 0.0],
+                particles,
+                ..Default::default()
             },
         )
-        .weave_strand(orb, hitbox)
-        .weave_strand(
-            orb,
-            Sprite25D {
-                texture_id: "sprites/spirit_wisp.png".to_string(),
-                size: Vec2::new(0.65, 0.65),
-                pivot: Vec2::new(0.5, 0.5),
-                billboard: BillboardMode::Spherical,
-                normal_map_id: None,
-                casts_shadow: false,
-                tint: Vec4::new(0.35, 0.85, 1.0, 0.98),
-                depth_bias: 0.02,
-                uv_rect: [0.0, 0.0, 1.0, 1.0],
-            },
-        )
-        .weave_strand(
-            orb,
-            PointLight {
-                color: Vec3::new(0.35, 0.85, 1.0),
-                intensity: 5.5,
-                radius: 5.0,
-            },
-        );
+        .weave_strand(burst, LifetimeStrand(1.0));
+    burst
+}
 
-    orb
+/// Whether `pos` is inside the light of a lit lantern.
+pub fn in_lantern_light(world: &World, pos: Vec3) -> bool {
+    world.query_pair::<LanternStrand, Transform>().iter().any(|(_, lantern, at)| {
+        let flat = Vec2::new(at.translation.x - pos.x, at.translation.z - pos.z);
+        lantern.lit && flat.length_squared() <= lantern.radius * lantern.radius
+    })
+}
+
+/// Walking speed multiplier at `pos`: water slows everyone, lantern light slows enemies.
+pub fn ground_speed(world: &World, pos: Vec3, team: u8) -> f32 {
+    let wading = world.query_pair::<Mesh3D, Transform>().iter().any(|(_, mesh, at)| {
+        let MeshPrimitive::Water { width, depth } = mesh.primitive else {
+            return false;
+        };
+        let offset = pos - at.translation;
+        offset.y < -0.05 && offset.x.abs() < width * 0.5 && offset.z.abs() < depth * 0.5
+    });
+    let water = if wading { 0.6 } else { 1.0 };
+    let light = if team != 0 && in_lantern_light(world, pos) { 0.6 } else { 1.0 };
+    water * light
+}
+
+fn publish(world: &mut World, events: impl IntoIterator<Item = GameplayEvent>) {
+    if let Some((_, bus)) = world.query_mut::<EventWeftStrand>().next() {
+        events.into_iter().for_each(|event| bus.publish(event));
+    }
+}
+
+/// Publishes a one-off sound at the listener.
+pub fn sound(emitter: impl Into<String>, sound_id: &str) -> GameplayEvent {
+    GameplayEvent::AudioCue { emitter: emitter.into(), sound_id: sound_id.to_string(), stereo_gain: [0.75, 0.75] }
+}
+
+fn shake_camera(world: &mut World, metres: f32) {
+    for (_, follow) in world.query_mut::<CameraFollow>() {
+        follow.shake = follow.shake.max(metres);
+    }
 }
 
 /// Action state machine Weft system for responsive ARPG character controls.
@@ -161,371 +274,427 @@ impl WeftSystem for ActionStateWeftSystem {
         "action_state_weft"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["InputStrand", "ActionStateStrand", "Transform", "CameraRig"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["ActionStateStrand", "Velocity", "FlipbookStrand"]
+    fn access(&self) -> Access {
+        Access::new()
+            .reads::<InputStrand>()
+            .reads::<StageStrand>()
+            .reads::<Transform>()
+            .reads::<CameraRig>()
+            .writes::<ActionStateStrand>()
+            .writes::<HurtboxStrand>()
+            .writes::<Velocity>()
+            .writes::<FlipbookStrand>()
+            .writes::<Sprite25D>()
+            .exclusive()
     }
 
     fn weave(&mut self, world: &mut World, dt: f32) {
-        let input = world.query::<InputStrand>().next().map(|(_, inp)| *inp);
+        let mut input = world.query::<InputStrand>().next().map(|(_, inp)| *inp);
+        if input.is_some() && world.query::<StageStrand>().any(|(_, stage)| stage.holds_input()) {
+            input = Some(InputStrand::default());
+        }
 
         // Derive camera-relative forward and right planar vectors for intuitive diorama movement
         let (cam_forward, cam_right) = if let Some((_, cam)) = world.query::<CameraRig>().next() {
             let offset = cam.eye - cam.target;
             let forward_flat = Vec3::new(-offset.x, 0.0, -offset.z).normalize_or_zero();
-            let right_flat = forward_flat.cross(Vec3::Y).normalize_or_zero();
-            (forward_flat, right_flat)
+            (forward_flat, forward_flat.cross(Vec3::Y).normalize_or_zero())
         } else {
-            (Vec3::new(0.0, 0.0, -1.0), Vec3::new(1.0, 0.0, 0.0))
+            (Vec3::NEG_Z, Vec3::X)
         };
 
-        // Collect new attack and spell spawns to execute after iteration
         let mut attacks_to_spawn: Vec<(EntityId, u8, Vec3, Vec2, u32)> = Vec::new();
         let mut spells_to_spawn: Vec<(EntityId, u8, Vec3, Vec2)> = Vec::new();
 
-        // 1. Process player/entity action state updates
         let entities: Vec<EntityId> = world.query::<ActionStateStrand>().map(|(e, _)| e).collect();
-
         for entity in entities {
-            let trans_pos = world.get_strand::<Transform>(entity).map(|t| t.translation).unwrap_or(Vec3::ZERO);
-            let team = world.get_strand::<HurtboxStrand>(entity).map(|h| h.team).unwrap_or(0);
+            let position = world.get_strand::<Transform>(entity).map_or(Vec3::ZERO, |t| t.translation);
+            let team = world.get_strand::<HurtboxStrand>(entity).map_or(0, |h| h.team);
+            let velocity = world.get_strand::<Velocity>(entity).map_or(Vec3::ZERO, |v| v.linear);
+            let planar = Vec2::new(velocity.x, velocity.z);
+            // Only the player's team listens to the keyboard; scripts steer everyone else.
+            let controls = input.filter(|_| team == 0);
+            let steer = controls.map(|inp| {
+                let world_dir = cam_right * inp.move_axis.x + cam_forward * inp.move_axis.z;
+                Vec2::new(world_dir.x, world_dir.z).normalize_or_zero()
+            });
+            let pace = if steer.is_some_and(|s| s != Vec2::ZERO) { ground_speed(world, position, team) } else { 1.0 };
 
-            let mut new_vel: Option<Vec3> = None;
-            let mut flipbook_start_end: Option<(u32, u32)> = None;
+            let Some(action) = world.get_strand_mut::<ActionStateStrand>(entity) else {
+                continue;
+            };
+            action.dash_cooldown = (action.dash_cooldown - dt).max(0.0);
+            action.spell_cooldown = (action.spell_cooldown - dt).max(0.0);
 
-            if let Some(action) = world.get_strand_mut::<ActionStateStrand>(entity) {
-                // Buffer inputs if interactive input is active and entity is player (team == 0)
-                if team == 0
-                    && let Some(inp) = input {
-                        if inp.dash {
-                            let move_world = cam_right * inp.move_axis.x + cam_forward * inp.move_axis.z;
-                            let move_dir = Vec2::new(move_world.x, move_world.z);
-                            let dir = if move_dir.length_squared() > 1e-4 {
-                                move_dir.normalize()
-                            } else {
-                                action.facing_direction
-                            };
-                            action.buffered_dash = Some(dir);
-                        }
-                        if inp.attack {
-                            action.buffered_attack = true;
-                        }
-                        if inp.cast_spell {
-                            action.buffered_spell = true;
-                        }
-                    }
-
-                if action.buffered_spell {
-                    action.buffered_spell = false;
-                    spells_to_spawn.push((entity, team, trans_pos, action.facing_direction));
+            if let (Some(inp), Some(steer)) = (controls, steer) {
+                if inp.dash && action.dash_cooldown <= 0.0 {
+                    action.buffered_dash = Some(if steer == Vec2::ZERO { action.facing_direction } else { steer });
                 }
-
-                match action.state {
-                    ActionState::Idle => {
-                        flipbook_start_end = Some((0, 0));
-                        if let Some(dir) = action.buffered_dash.take() {
-                            action.state = ActionState::Dash {
-                                timer: action.dash_duration,
-                                max_time: action.dash_duration,
-                                direction: dir,
-                                speed: action.dash_speed,
-                            };
-                            action.facing_direction = dir;
-                        } else if action.buffered_attack {
-                            action.buffered_attack = false;
-                            action.state = ActionState::Attack {
-                                combo_index: 1,
-                                timer: 0.28,
-                                max_time: 0.28,
-                                has_spawned_hitbox: false,
-                            };
-                        } else if team == 0
-                            && let Some(inp) = input {
-                                let move_world = cam_right * inp.move_axis.x + cam_forward * inp.move_axis.z;
-                                let move_dir = Vec2::new(move_world.x, move_world.z);
-                                if move_dir.length_squared() > 1e-4 {
-                                    let norm = move_dir.normalize();
-                                    action.facing_direction = norm;
-                                    action.state = ActionState::Move { speed: action.move_speed };
-                                    new_vel = Some(Vec3::new(norm.x * action.move_speed, 0.0, norm.y * action.move_speed));
-                                    flipbook_start_end = Some((0, 3));
-                                }
-                            }
-                    }
-                    ActionState::Move { speed } => {
-                        flipbook_start_end = Some((0, 3)); // 4-frame walk cycle
-                        if let Some(dir) = action.buffered_dash.take() {
-                            action.state = ActionState::Dash {
-                                timer: action.dash_duration,
-                                max_time: action.dash_duration,
-                                direction: dir,
-                                speed: action.dash_speed,
-                            };
-                            action.facing_direction = dir;
-                        } else if action.buffered_attack {
-                            action.buffered_attack = false;
-                            action.state = ActionState::Attack {
-                                combo_index: 1,
-                                timer: 0.28,
-                                max_time: 0.28,
-                                has_spawned_hitbox: false,
-                            };
-                        } else if team == 0
-                            && let Some(inp) = input {
-                                let move_world = cam_right * inp.move_axis.x + cam_forward * inp.move_axis.z;
-                                let move_dir = Vec2::new(move_world.x, move_world.z);
-                                if move_dir.length_squared() > 1e-4 {
-                                    let norm = move_dir.normalize();
-                                    action.facing_direction = norm;
-                                    new_vel = Some(Vec3::new(norm.x * speed, 0.0, norm.y * speed));
-                                } else {
-                                    action.state = ActionState::Idle;
-                                    new_vel = Some(Vec3::ZERO);
-                                }
-                            }
-                    }
-                    ActionState::Dash { ref mut timer, direction, speed, .. } => {
-                        flipbook_start_end = Some((1, 1));
-                        new_vel = Some(Vec3::new(direction.x * speed, 0.0, direction.y * speed));
-                        *timer -= dt;
-                        if *timer <= 0.0 {
-                            action.state = ActionState::Idle;
-                            new_vel = Some(Vec3::ZERO);
-                        }
-                    }
-                    ActionState::Attack { combo_index, ref mut timer, max_time, ref mut has_spawned_hitbox } => {
-                        flipbook_start_end = Some((2, 2));
-                        // Lunge slightly on early attack frames
-                        let progress = 1.0 - (*timer / max_time);
-                        if progress < 0.4 {
-                            let lunge = action.facing_direction * 4.0;
-                            new_vel = Some(Vec3::new(lunge.x, 0.0, lunge.y));
-                        } else {
-                            new_vel = Some(Vec3::ZERO);
-                        }
-
-                        // Spawn damaging hitbox at midpoint of swing
-                        if progress >= 0.25 && !*has_spawned_hitbox {
-                            *has_spawned_hitbox = true;
-                            attacks_to_spawn.push((entity, team, trans_pos, action.facing_direction, combo_index));
-                        }
-
-                        *timer -= dt;
-                        if *timer <= 0.0 {
-                            if action.buffered_attack && combo_index < 3 {
-                                action.buffered_attack = false;
-                                action.state = ActionState::Attack {
-                                    combo_index: combo_index + 1,
-                                    timer: 0.24,
-                                    max_time: 0.24,
-                                    has_spawned_hitbox: false,
-                                };
-                            } else {
-                                action.state = ActionState::Idle;
-                                new_vel = Some(Vec3::ZERO);
-                            }
-                        }
-                    }
-                    ActionState::Hurt { ref mut timer, .. } => {
-                        flipbook_start_end = Some((0, 0));
-                        *timer -= dt;
-                        if *timer <= 0.0 {
-                            action.state = ActionState::Idle;
-                        }
-                    }
-                    ActionState::Dead => {
-                        new_vel = Some(Vec3::ZERO);
-                    }
-                }
+                action.buffered_attack |= inp.attack;
+                action.buffered_spell |= inp.cast_spell;
             }
 
-            if let Some(vel_vec) = new_vel
-                && let Some(vel) = world.get_strand_mut::<Velocity>(entity) {
-                    vel.linear.x = vel_vec.x;
-                    vel.linear.z = vel_vec.z;
-                }
+            if std::mem::take(&mut action.buffered_spell)
+                && action.spell_cooldown <= 0.0
+                && !matches!(action.state, ActionState::Dead)
+            {
+                action.spell_cooldown = SPELL_COOLDOWN;
+                spells_to_spawn.push((entity, team, position, action.facing_direction));
+            }
 
-            if let Some((start, end)) = flipbook_start_end
-                && let Some(flipbook) = world.get_strand_mut::<FlipbookStrand>(entity)
-                    && (flipbook.start_frame != start || flipbook.end_frame != end) {
-                        flipbook.start_frame = start;
-                        flipbook.end_frame = end;
-                        flipbook.current_frame = start;
+            let mut new_velocity: Option<Vec2> = None;
+            let mut dashed_for = None;
+            let clip;
+            match action.state {
+                ActionState::Idle | ActionState::Move { .. } => {
+                    let moving = steer.unwrap_or(planar);
+                    clip = if moving.length_squared() > 0.04 { "walk" } else { "idle" };
+                    if let Some(direction) = action.buffered_dash.take() {
+                        let timer = action.dash_duration;
+                        action.state = ActionState::Dash { timer, max_time: timer, direction, speed: action.dash_speed };
+                        action.facing_direction = direction;
+                        action.dash_cooldown = timer + DASH_COOLDOWN;
+                        dashed_for = Some(timer);
+                    } else if std::mem::take(&mut action.buffered_attack) {
+                        action.state = ActionState::Attack {
+                            combo_index: 1,
+                            timer: 0.28,
+                            max_time: 0.28,
+                            has_spawned_hitbox: false,
+                        };
+                    } else if let Some(steer) = steer {
+                        if steer == Vec2::ZERO {
+                            if matches!(action.state, ActionState::Move { .. }) {
+                                new_velocity = Some(Vec2::ZERO);
+                            }
+                            action.state = ActionState::Idle;
+                        } else {
+                            action.facing_direction = steer;
+                            action.state = ActionState::Move { speed: action.move_speed };
+                            new_velocity = Some(steer * action.move_speed * pace);
+                        }
+                    } else if planar.length_squared() > 0.04 {
+                        action.facing_direction = planar.normalize();
                     }
+                }
+                ActionState::Dash { ref mut timer, direction, speed, .. } => {
+                    clip = "dash";
+                    new_velocity = Some(direction * speed);
+                    *timer -= dt;
+                    if *timer <= 0.0 {
+                        action.state = ActionState::Idle;
+                        new_velocity = Some(Vec2::ZERO);
+                    }
+                }
+                ActionState::Attack { combo_index, ref mut timer, max_time, ref mut has_spawned_hitbox } => {
+                    clip = "attack";
+                    // Lunge slightly on early attack frames
+                    let progress = 1.0 - (*timer / max_time);
+                    new_velocity = Some(if progress < 0.4 { action.facing_direction * 4.0 } else { Vec2::ZERO });
+
+                    if progress >= 0.25 && !*has_spawned_hitbox {
+                        *has_spawned_hitbox = true;
+                        attacks_to_spawn.push((entity, team, position, action.facing_direction, combo_index));
+                    }
+
+                    *timer -= dt;
+                    if *timer <= 0.0 {
+                        if std::mem::take(&mut action.buffered_attack) && combo_index < 3 {
+                            action.state = ActionState::Attack {
+                                combo_index: combo_index + 1,
+                                timer: 0.24,
+                                max_time: 0.24,
+                                has_spawned_hitbox: false,
+                            };
+                        } else {
+                            action.state = ActionState::Idle;
+                            new_velocity = Some(Vec2::ZERO);
+                        }
+                    }
+                }
+                ActionState::Hurt { ref mut timer, .. } => {
+                    clip = "hurt";
+                    new_velocity = Some(planar * (1.0 - 6.0 * dt).max(0.0));
+                    *timer -= dt;
+                    if *timer <= 0.0 {
+                        action.state = ActionState::Idle;
+                        new_velocity = Some(Vec2::ZERO);
+                    }
+                }
+                ActionState::Dead => {
+                    clip = "death";
+                    new_velocity = Some(Vec2::ZERO);
+                }
+            }
+            let sideways = action.facing_direction.dot(Vec2::new(cam_right.x, cam_right.z));
+
+            if let Some(planar) = new_velocity
+                && let Some(vel) = world.get_strand_mut::<Velocity>(entity)
+            {
+                vel.linear.x = planar.x;
+                vel.linear.z = planar.y;
+            }
+            if let Some(seconds) = dashed_for
+                && let Some(hurtbox) = world.get_strand_mut::<HurtboxStrand>(entity)
+            {
+                hurtbox.invulnerability_timer = hurtbox.invulnerability_timer.max(seconds);
+            }
+            if let Some(flipbook) = world.get_strand_mut::<FlipbookStrand>(entity) {
+                flipbook.play(clip);
+            }
+            if sideways.abs() > 0.1
+                && let Some(sprite) = world.get_strand_mut::<Sprite25D>(entity)
+            {
+                sprite.flip_x = sideways < 0.0;
+            }
         }
 
-        // 2. Spawn hitboxes and spell projectiles triggered by action states
         for (owner, team, pos, facing, combo) in attacks_to_spawn {
             spawn_melee_hitbox(world, owner, team, pos, facing, combo);
+            publish(world, [sound(owner.to_string(), "synth/swing")]);
             if combo == 3 {
                 spawn_spell_projectile(world, owner, team, pos, facing);
             }
         }
         for (owner, team, pos, facing) in spells_to_spawn {
             spawn_spell_projectile(world, owner, team, pos, facing);
+            publish(world, [sound(owner.to_string(), "synth/cast")]);
         }
     }
 }
 
-/// Resolves combat hitbox/hurtbox collisions, health degradation, knockback, and events.
+struct Hit {
+    owner: EntityId,
+    target: EntityId,
+    hitbox: HitboxStrand,
+    position: Vec3,
+}
+
+/// Resolves hits on characters and props, health, knockback, chipping, lifetimes and events.
 pub struct CombatWeftSystem;
+
+impl CombatWeftSystem {
+    fn apply_hit(world: &mut World, hit: Hit, events: &mut Vec<GameplayEvent>) {
+        let name_of = |world: &World, e: EntityId| {
+            world.get_strand::<NameStrand>(e).map_or_else(|| format!("entity_{e}"), |n| n.0.clone())
+        };
+        let Hit { owner, target, hitbox, position } = hit;
+        let target_name = name_of(world, target);
+        let hurts_hero = world.get_strand::<HurtboxStrand>(target).is_some_and(|h| h.team == 0);
+        let mut immune = false;
+        let mut died = false;
+        if let Some(health) = world.get_strand_mut::<HealthStrand>(target) {
+            immune = health.invulnerable;
+            died = health.take_damage(hitbox.damage) && !health.is_alive;
+        }
+
+        let mut poise = NORMAL_POISE;
+        if let Some(hurtbox) = world.get_strand_mut::<HurtboxStrand>(target) {
+            hurtbox.invulnerability_timer = if hurts_hero { 0.7 } else { 0.25 };
+            poise = hurtbox.poise.max(NORMAL_POISE);
+        }
+        if !immune {
+            if let Some(vel) = world.get_strand_mut::<Velocity>(target) {
+                vel.linear += hitbox.knockback * (NORMAL_POISE / poise);
+            }
+            if let Some(action) = world.get_strand_mut::<ActionStateStrand>(target) {
+                if died {
+                    action.state = ActionState::Dead;
+                } else if poise < UNSTAGGERED_POISE {
+                    action.state = ActionState::Hurt { timer: hitbox.hitstun, max_time: hitbox.hitstun };
+                }
+            }
+        }
+        if died {
+            if let Some(owner_health) = world.get_strand_mut::<HealthStrand>(owner) {
+                owner_health.heal(15.0);
+            }
+            if !hurts_hero {
+                world.weave_strand(target, LifetimeStrand(FADE_SECONDS));
+                spawn_burst(world, position, [0.55, 0.3, 0.85, 1.0], 18, 3.0);
+            }
+        }
+        if hurts_hero {
+            shake_camera(world, 0.12);
+        }
+
+        let damage = if immune { 0.0 } else { hitbox.damage };
+        events.push(GameplayEvent::CombatHit {
+            attacker: name_of(world, owner),
+            target: target_name.clone(),
+            damage,
+            hit_pos: position,
+            knockback: hitbox.knockback,
+        });
+        events.push(sound(target_name, if immune { "synth/clink" } else { "synth/impact" }));
+    }
+
+    /// Chips a prop near `point`. The last hit of a breakable prop collapses it and stops it blocking.
+    fn chip_prop(world: &mut World, prop: EntityId, point: Vec3, events: &mut Vec<GameplayEvent>) {
+        let (Some(transform), Some(collider)) =
+            (world.get_strand::<Transform>(prop).copied(), world.get_strand::<Collider3D>(prop).copied())
+        else {
+            return;
+        };
+        let Some(chip) = world.get_strand_mut::<ChipStrand>(prop) else {
+            return;
+        };
+        let (_, top) = collider.world_aabb(transform.translation);
+        let height = top.y - transform.translation.y;
+        let color = chip.debris_color;
+        let local = point - transform.translation;
+        if chip.chips.len() < MAX_CHIPS {
+            chip.chips.push(local.extend(0.22));
+        }
+        if let Some(left) = &mut chip.hits_left {
+            *left = left.saturating_sub(1);
+            chip.collapsed = *left == 0;
+        }
+        let collapsed = chip.collapsed;
+        if collapsed {
+            // One large bite that leaves only a stump.
+            chip.chips.push(Vec4::new(0.0, height, 0.0, height * 0.82));
+        }
+        spawn_burst(world, point, color, if collapsed { 40 } else { 8 }, if collapsed { 4.0 } else { 2.2 });
+        if collapsed {
+            world.unweave_strand::<Collider3D>(prop);
+            shake_camera(world, 0.25);
+        }
+        events.push(sound(prop.to_string(), if collapsed { "synth/collapse" } else { "synth/chip" }));
+    }
+}
 
 impl WeftSystem for CombatWeftSystem {
     fn name(&self) -> &'static str {
         "combat_resolution_weft"
     }
 
-    fn reads(&self) -> &[&'static str] {
-        &["HitboxStrand", "HurtboxStrand", "Transform", "NameStrand"]
-    }
-
-    fn writes(&self) -> &[&'static str] {
-        &["HealthStrand", "Velocity", "ActionStateStrand", "HitboxStrand", "HurtboxStrand", "EventWeftStrand"]
+    fn access(&self) -> Access {
+        Access::new()
+            .reads::<Transform>()
+            .reads::<NameStrand>()
+            .writes::<HealthStrand>()
+            .writes::<Velocity>()
+            .writes::<ActionStateStrand>()
+            .writes::<HitboxStrand>()
+            .writes::<HurtboxStrand>()
+            .writes::<ChipStrand>()
+            .writes::<Collider3D>()
+            .writes::<CameraFollow>()
+            .writes::<Sprite25D>()
+            .writes::<LifetimeStrand>()
+            .writes::<ParticleEmitter3D>()
+            .writes::<EventWeftStrand>()
+            .exclusive()
     }
 
     fn weave(&mut self, world: &mut World, dt: f32) {
-        // 1. Tick down i-frames on hurtboxes
         for (_, hurtbox) in world.query_mut::<HurtboxStrand>() {
             hurtbox.invulnerability_timer = (hurtbox.invulnerability_timer - dt).max(0.0);
         }
 
-        // 2. Collect active hitboxes
         let hitboxes: Vec<(EntityId, HitboxStrand, Vec3)> = world
-            .query::<HitboxStrand>()
-            .filter_map(|(e, h)| {
-                world.get_strand::<Transform>(e).map(|t| (e, h.clone(), t.translation + h.offset))
-            })
+            .query_pair::<HitboxStrand, Transform>()
+            .into_iter()
+            .map(|(e, h, t)| (e, h.clone(), t.translation + h.offset))
             .collect();
-
-        // 3. Collect vulnerable hurtbox targets
-        let hurtboxes: Vec<(EntityId, HurtboxStrand, Vec3, String)> = world
-            .query::<HurtboxStrand>()
-            .filter_map(|(e, h)| {
-                // Corpses can't be hit again, or the Hurt state would revive them.
-                if world.get_strand::<HealthStrand>(e).is_some_and(|hp| !hp.is_alive) {
-                    return None;
-                }
-                let trans = world.get_strand::<Transform>(e)?;
-                let name = world.get_strand::<NameStrand>(e).map(|n| n.0.clone()).unwrap_or_else(|| format!("entity_{e}"));
-                Some((e, h.clone(), trans.translation + h.offset, name))
-            })
+        // Corpses can't be hit again, or the Hurt state would revive them.
+        let hurtboxes: Vec<(EntityId, HurtboxStrand, Vec3)> = world
+            .query_pair::<HurtboxStrand, Transform>()
+            .into_iter()
+            .filter(|(e, _, _)| world.get_strand::<HealthStrand>(*e).is_none_or(|hp| hp.is_alive))
+            .map(|(e, h, t)| (e, h.clone(), t.translation + h.offset))
             .collect();
+        let obstacles: Vec<(EntityId, Vec3, Vec3)> = if hitboxes.is_empty() {
+            Vec::new()
+        } else {
+            world
+                .query_pair::<Collider3D, Transform>()
+                .into_iter()
+                .filter(|(_, collider, _)| collider.is_static)
+                .map(|(e, collider, t)| {
+                    let (min, max) = collider.world_aabb(t.translation);
+                    (e, min, max)
+                })
+                .collect()
+        };
 
-        let mut hits_to_apply: Vec<(EntityId, EntityId, EntityId, f32, Vec3, f32, Vec3, String, String)> = Vec::new();
+        let mut events: Vec<GameplayEvent> = Vec::new();
         // The hurtbox snapshot predates this frame's i-frames, so track same-frame hits here.
         let mut hit_this_frame: Vec<EntityId> = Vec::new();
 
-        for (hitbox_entity, mut hitbox, hit_pos) in hitboxes {
-            for (target_entity, hurtbox, hurt_pos, target_name) in &hurtboxes {
-                if *target_entity == hitbox.owner || hurtbox.team == hitbox.team {
-                    continue;
-                }
-                if hurtbox.invulnerability_timer > 0.0
-                    || hitbox.already_hit.contains(target_entity)
-                    || hit_this_frame.contains(target_entity)
+        for (hitbox_entity, mut hitbox, position) in hitboxes {
+            for (target, hurtbox, hurt_pos) in &hurtboxes {
+                if *target == hitbox.owner
+                    || hurtbox.team == hitbox.team
+                    || hurtbox.invulnerability_timer > 0.0
+                    || hitbox.already_hit.contains(target)
+                    || hit_this_frame.contains(target)
+                    || !combat_shapes_overlap(&hitbox.shape, position, &hurtbox.shape, *hurt_pos)
                 {
                     continue;
                 }
-
-                if combat_shapes_overlap(&hitbox.shape, hit_pos, &hurtbox.shape, *hurt_pos) {
-                    hitbox.already_hit.push(*target_entity);
-                    hit_this_frame.push(*target_entity);
-                    let attacker_name = world
-                        .get_strand::<NameStrand>(hitbox.owner)
-                        .map(|n| n.0.clone())
-                        .unwrap_or_else(|| format!("entity_{}", hitbox.owner));
-
-                    hits_to_apply.push((
-                        hitbox_entity,
-                        hitbox.owner,
-                        *target_entity,
-                        hitbox.damage,
-                        hitbox.knockback,
-                        hitbox.hitstun,
-                        hit_pos,
-                        attacker_name,
-                        target_name.clone(),
-                    ));
-                    if hitbox.destroy_on_hit {
-                        break;
-                    }
+                hitbox.already_hit.push(*target);
+                hit_this_frame.push(*target);
+                Self::apply_hit(world, Hit { owner: hitbox.owner, target: *target, hitbox: hitbox.clone(), position }, &mut events);
+                if hitbox.destroy_on_hit {
+                    break;
                 }
             }
 
-            // Sync already_hit array back to the hitbox component
+            // Props: swings chip them, and an orb bursts on the first thing solid enough to stop it.
+            let reach = if hitbox.destroy_on_hit {
+                0.15
+            } else {
+                match hitbox.shape {
+                    CombatShape::CylinderY { radius, .. } | CombatShape::Sphere { radius } => radius,
+                    CombatShape::Aabb { half_extents } => half_extents.max_element(),
+                }
+            };
+            for (prop, min, max) in &obstacles {
+                if hitbox.destroy_on_hit && !hitbox.already_hit.is_empty() {
+                    break;
+                }
+                let nearest = position.clamp(*min, *max);
+                if hitbox.already_hit.contains(prop) || nearest.distance_squared(position) > reach * reach {
+                    continue;
+                }
+                if world.has_strand::<ChipStrand>(*prop) {
+                    hitbox.already_hit.push(*prop);
+                    Self::chip_prop(world, *prop, nearest, &mut events);
+                } else if hitbox.destroy_on_hit {
+                    hitbox.already_hit.push(*prop);
+                }
+            }
+
             if let Some(h) = world.get_strand_mut::<HitboxStrand>(hitbox_entity) {
                 h.already_hit = hitbox.already_hit;
             }
         }
+        publish(world, events);
 
-        // 4. Apply damage, knockback, soul-siphon heal on kill, and publish events
-        let mut events_to_publish: Vec<GameplayEvent> = Vec::new();
-
-        for (_hitbox_e, owner_e, target_e, damage, knockback, hitstun, hit_pos, attacker_name, target_name) in hits_to_apply {
-            let mut is_dead = false;
-
-            if let Some(health) = world.get_strand_mut::<HealthStrand>(target_e) {
-                let was_alive = health.is_alive;
-                health.take_damage(damage);
-                is_dead = was_alive && !health.is_alive;
-            }
-
-            if is_dead
-                && let Some(owner_health) = world.get_strand_mut::<HealthStrand>(owner_e)
-            {
-                owner_health.heal(15.0);
-            }
-
-            if let Some(hurtbox) = world.get_strand_mut::<HurtboxStrand>(target_e) {
-                hurtbox.invulnerability_timer = 0.25; // 250ms i-frames
-            }
-
-            if let Some(vel) = world.get_strand_mut::<Velocity>(target_e) {
-                vel.linear += knockback;
-            }
-
-            if let Some(action) = world.get_strand_mut::<ActionStateStrand>(target_e) {
-                action.state = if is_dead {
-                    ActionState::Dead
-                } else {
-                    ActionState::Hurt { timer: hitstun, max_time: hitstun }
-                };
-            }
-
-            events_to_publish.push(GameplayEvent::CombatHit {
-                attacker: attacker_name,
-                target: target_name.clone(),
-                damage,
-                hit_pos,
-                knockback,
-            });
-
-            events_to_publish.push(GameplayEvent::AudioCue {
-                emitter: target_name,
-                sound_id: "audio/combat_impact_blade.ogg".to_string(),
-                stereo_gain: [0.75, 0.75],
-            });
-        }
-
-        if let Some((_, bus)) = world.query_mut::<EventWeftStrand>().next() {
-            for ev in events_to_publish {
-                bus.publish(ev);
-            }
-        }
-
-        // 5. Age and despawn expired or consumed projectile hitboxes
-        let mut expired_hitboxes: Vec<EntityId> = Vec::new();
+        let mut expired: Vec<EntityId> = Vec::new();
         for (e, hitbox) in world.query_mut::<HitboxStrand>() {
             hitbox.lifetime -= dt;
             if hitbox.lifetime <= 0.0 || (hitbox.destroy_on_hit && !hitbox.already_hit.is_empty()) {
-                expired_hitboxes.push(e);
+                expired.push(e);
             }
         }
-
-        for e in expired_hitboxes {
+        let mut fading: Vec<(EntityId, f32)> = Vec::new();
+        for (e, life) in world.query_mut::<LifetimeStrand>() {
+            life.0 -= dt;
+            if life.0 <= 0.0 {
+                expired.push(e);
+            } else {
+                fading.push((e, (life.0 / FADE_SECONDS).min(1.0)));
+            }
+        }
+        for (e, alpha) in fading {
+            if let Some(sprite) = world.get_strand_mut::<Sprite25D>(e) {
+                sprite.tint.w = alpha;
+            }
+        }
+        for e in expired {
             world.despawn(e);
         }
     }

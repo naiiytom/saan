@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +78,9 @@ pub struct InputStrand {
     /// Whether the ranged spell / projectile action was triggered this frame.
     #[serde(default)]
     pub cast_spell: bool,
+    /// Whether the interact action is held this tick.
+    #[serde(default)]
+    pub interact: bool,
 }
 
 /// How a 2.5D sprite orientates itself inside the 3D world relative to the active camera.
@@ -112,6 +117,17 @@ pub struct Sprite25D {
     /// Normalized UV sub-rectangle `[u_min, v_min, u_max, v_max]` into the sprite sheet/atlas.
     #[serde(default = "default_uv_rect")]
     pub uv_rect: [f32; 4],
+    /// Glow mask. Without one, `emissive_strength` makes the sprite's own bright areas glow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_map_id: Option<String>,
+    #[serde(default)]
+    pub emissive_strength: f32,
+    /// How far the top of the sprite sways in the wind, in metres.
+    #[serde(default)]
+    pub sway: f32,
+    /// Mirrors the image left to right (characters are drawn facing right).
+    #[serde(default)]
+    pub flip_x: bool,
 }
 
 fn default_uv_rect() -> [f32; 4] {
@@ -130,8 +146,26 @@ impl Default for Sprite25D {
             tint: Vec4::ONE,
             depth_bias: 0.0,
             uv_rect: [0.0, 0.0, 1.0, 1.0],
+            emissive_map_id: None,
+            emissive_strength: 0.0,
+            sway: 0.0,
+            flip_x: false,
         }
     }
+}
+
+/// A named run of frames inside a sprite sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FlipClip {
+    pub start: u32,
+    pub end: u32,
+    pub fps: f32,
+    #[serde(default = "default_true")]
+    pub looping: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Sprite sheet / flipbook animation strand ("Animation Strand") that steps `Sprite25D::uv_rect` over time.
@@ -155,6 +189,12 @@ pub struct FlipbookStrand {
     pub timer: f32,
     /// Whether the animation loops when reaching `end_frame`.
     pub looping: bool,
+    /// Clips by name (`idle`, `walk`, `attack`, `dash`, `hurt`, `death`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clips: BTreeMap<String, FlipClip>,
+    /// Name of the clip last asked for.
+    #[serde(default)]
+    pub clip: String,
 }
 
 impl Default for FlipbookStrand {
@@ -168,11 +208,31 @@ impl Default for FlipbookStrand {
             current_frame: 0,
             timer: 0.0,
             looping: true,
+            clips: BTreeMap::new(),
+            clip: String::new(),
         }
     }
 }
 
 impl FlipbookStrand {
+    /// Switches to a named clip, falling back to `idle`. Does nothing if it is already playing
+    /// or the sheet has no clips.
+    pub fn play(&mut self, name: &str) {
+        if self.clip == name {
+            return;
+        }
+        let Some(clip) = self.clips.get(name).or_else(|| self.clips.get("idle")) else {
+            return;
+        };
+        self.clip = name.to_string();
+        self.start_frame = clip.start;
+        self.end_frame = clip.end;
+        self.fps = clip.fps;
+        self.looping = clip.looping;
+        self.current_frame = clip.start;
+        self.timer = 0.0;
+    }
+
     /// Computes the `[u_min, v_min, u_max, v_max]` UV rectangle for `current_frame`.
     pub fn current_uv_rect(&self) -> [f32; 4] {
         let cols = self.columns.max(1);
@@ -193,6 +253,8 @@ impl FlipbookStrand {
 pub enum MeshPrimitive {
     /// Ground/terrain plane of `(width, depth)`.
     GroundPlane { width: f32, depth: f32 },
+    /// Reflective, gently rippling water of `(width, depth)`.
+    Water { width: f32, depth: f32 },
     /// 3D box of `(x, y, z)` extents.
     Cube { size: Vec3 },
     /// Voxel/diorama block or custom glTF asset path.
@@ -208,6 +270,21 @@ pub struct Material3D {
     pub base_color: Vec4,
     pub roughness: f32,
     pub metallic: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub albedo_map_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_map_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_map_id: Option<String>,
+    #[serde(default)]
+    pub emissive_strength: f32,
+    /// Texture repeats per metre on ground planes and boxes.
+    #[serde(default = "default_tiling")]
+    pub tiling: f32,
+}
+
+fn default_tiling() -> f32 {
+    1.0
 }
 
 impl Default for Material3D {
@@ -217,6 +294,11 @@ impl Default for Material3D {
             base_color: Vec4::new(0.8, 0.78, 0.72, 1.0),
             roughness: 0.7,
             metallic: 0.0,
+            albedo_map_id: None,
+            normal_map_id: None,
+            emissive_map_id: None,
+            emissive_strength: 0.0,
+            tiling: 1.0,
         }
     }
 }
@@ -297,6 +379,20 @@ impl CameraRig {
     pub fn view_projection_matrix(&self) -> Mat4 {
         self.projection_matrix() * self.view_matrix()
     }
+}
+
+/// Makes a [`CameraRig`] follow a named Warp, keeping its own viewing angle and distance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraFollow {
+    pub target: String,
+    /// How quickly the camera catches up, per second.
+    pub stiffness: f32,
+    /// Raises the point the camera looks at above the target's feet.
+    #[serde(default)]
+    pub height: f32,
+    /// Remaining shake, in metres.
+    #[serde(default)]
+    pub shake: f32,
 }
 
 /// Directional sun/moon light strand.
@@ -429,8 +525,11 @@ pub enum GameplayEvent {
 /// Event bus strand (`EventWeft`) allowing systems to publish and subscribe to decoupled gameplay triggers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EventWeftStrand {
-    /// Events published during the current frame.
+    /// Events published during the current tick.
     pub current_events: Vec<GameplayEvent>,
+    /// Events from the tick before, for systems that run earlier in the Loom than the publisher.
+    #[serde(default)]
+    pub previous_events: Vec<GameplayEvent>,
     /// Total cumulative events processed across the session.
     pub total_published: u64,
 }
@@ -441,8 +540,9 @@ impl EventWeftStrand {
         self.current_events.push(event);
     }
 
-    pub fn drain_current(&mut self) -> Vec<GameplayEvent> {
-        std::mem::take(&mut self.current_events)
+    /// Makes room for a new tick. Called by the Loom.
+    pub fn begin_tick(&mut self) {
+        self.previous_events = std::mem::take(&mut self.current_events);
     }
 }
 
@@ -683,6 +783,27 @@ impl ParticleEmitter3D {
     }
 }
 
+/// Removes its Warp once the time runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LifetimeStrand(pub f32);
+
+/// A `.vox` prop that combat can chip.
+///
+/// Only the chips are recorded. The renderer carves them out of its own copy of the mesh, so
+/// Unweaving restores the prop exactly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChipStrand {
+    /// Carved spheres: centre relative to the Warp in metres, and radius in `w`.
+    #[serde(default)]
+    pub chips: Vec<Vec4>,
+    /// Hits until the prop collapses and stops blocking. `None` means it only chips cosmetically.
+    #[serde(default)]
+    pub hits_left: Option<u32>,
+    #[serde(default)]
+    pub collapsed: bool,
+    pub debris_color: [f32; 4],
+}
+
 /// Dynamic health pool strand for characters, enemies, and destructibles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HealthStrand {
@@ -818,6 +939,21 @@ pub struct ActionStateStrand {
     pub move_speed: f32,
     pub dash_speed: f32,
     pub dash_duration: f32,
+    /// Multiplies melee damage.
+    #[serde(default = "default_attack_scale")]
+    pub attack_power: f32,
+    /// Multiplies the size and distance of melee swings.
+    #[serde(default = "default_attack_scale")]
+    pub attack_reach: f32,
+    /// Seconds until the next dash or spell is allowed.
+    #[serde(default)]
+    pub dash_cooldown: f32,
+    #[serde(default)]
+    pub spell_cooldown: f32,
+}
+
+fn default_attack_scale() -> f32 {
+    1.0
 }
 
 impl Default for ActionStateStrand {
@@ -831,6 +967,10 @@ impl Default for ActionStateStrand {
             move_speed: 6.0,
             dash_speed: 14.0,
             dash_duration: 0.22,
+            attack_power: 1.0,
+            attack_reach: 1.0,
+            dash_cooldown: 0.0,
+            spell_cooldown: 0.0,
         }
     }
 }
