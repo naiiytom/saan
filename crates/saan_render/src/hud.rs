@@ -198,7 +198,7 @@ fn stage_hud(canvas: &mut Canvas, stage: &StageStrand, margin: f32) {
             canvas.text(left + Vec2::new(0.0, 13.0 + i as f32 * 11.0) * scale, scale, PAPER_INK, line);
         }
         if card.holds_input {
-            let label = "[H] continue";
+            let label = "[F] continue";
             let x = paper.x - (label.len() as f32 * 8.0 + 10.0) * scale;
             canvas.text(at + Vec2::new(x, paper.y - 12.0 * scale), scale, BLOOD, label);
         }

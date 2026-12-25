@@ -330,7 +330,7 @@ fn main() -> Result<()> {
             };
 
             println!("Launching Saan wgpu + winit viewport: '{}'", pattern.title);
-            println!("Controls: [WASD] Move | [J / Z] Melee Attack Combo | [K / Shift] Dash Roll | [L / X] Spirit Orb | [H] Interact | [Q / E] Orbit | [R / F] Zoom | [Space] Pause | [Esc] Quit");
+            println!("Controls: [WASD] Move | [Left Click / J / Z] Melee Attack Combo | [Shift / K] Dash Roll | [Right Click / L / X] Spirit Orb | [F / H] Interact | [Q / E] Orbit | [R / V] Zoom | [Space] Pause | [Esc] Quit");
             println!("Woven Inspector: [Tab / F1] Toggle HUD | [1 / 2] Cycle Entity | [[ / ]] DOF Focus | [- / =] DOF Blur | [, / .] Sun Light");
 
             let watch_path = scene_path.exists().then_some(scene_path);
