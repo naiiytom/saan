@@ -56,6 +56,9 @@ Saan is developed in structured phases, growing from the core **Loom ECS & 2.5D/
 - [x] **Craft Editor:** play in place, Spool scrubber, Loom panel with muting, mood studio, rotate and scale gizmos.
 - [ ] **Sign-off by a person:** lantern glow, pond reflections, tilt focus, dialogue readability, combat feel, music transitions.
 
+## After 1.0
+- [x] **Recorded input of any type:** a game puts its own input Strand on the Spool with `Simulation<I>`. Scenes keep `InputStrand`.
+
 ### Left for after 1.0
 - Warp parent-child hierarchy (`ParentStrand`) and Patterns nested inside Patterns. The slice needed neither.
 - Footsteps matched to the ground material, floating combat numbers and ability icons.

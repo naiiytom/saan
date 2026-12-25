@@ -49,6 +49,8 @@
 - **The Spool (`Simulation`):**
   - Runs the Loom at 60 ticks per second whatever the frame rate, and blends poses between the last two ticks for drawing.
   - Keeps a World snapshot every 30 ticks and the player's input for every tick, for the last 30 seconds. `unweave_to` restores the nearest snapshot and re-simulates to the requested tick.
+  - The input type is a parameter, `Simulation<I = InputStrand>`. A game with its own controls supplies any `Strand + Default` and reads it in its own Wefts. The built-in player and camera Wefts, the editor and `saan run` use `InputStrand`.
+  - `advance` gives the same input to every tick it runs, which may be none or several, so one-off orders must be numbered and sent again if no tick ran.
   - `commit_edit` drops the abandoned future and branches from the current tick (Reweave). A changed script, clip or `.vox` starts a fresh Spool, because the old inputs would no longer replay the same way.
   - Audio and other output is not recorded: sounds are silent while scrubbing.
 - **The Stage (`StageStrand`):** mood, music track, ambience, dialogue cards, objective, prompt and boss bar. Scripts write it; rendering, HUD and audio read it.

@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use crate::ecs::{EntityId, World};
+use crate::ecs::{EntityId, Strand, World};
 use crate::loom::{Loom, LoomError};
 use crate::strands::{CameraRig, InputStrand, Transform};
 
@@ -17,42 +17,48 @@ const SPOOL_TICKS: u64 = 30 * 60;
 /// Ticks run per rendered frame at most, so a slow frame cannot snowball.
 const MAX_TICKS_PER_FRAME: u32 = 5;
 
-#[derive(Default)]
-struct Spool {
+struct Spool<I> {
     keyframes: VecDeque<(u64, World)>,
     /// `inputs[i]` produced tick `first_input_tick + i + 1`.
-    inputs: VecDeque<InputStrand>,
+    inputs: VecDeque<I>,
     first_input_tick: u64,
 }
 
+impl<I> Spool<I> {
+    fn starting_at(tick: u64, world: &World) -> Self {
+        Self { keyframes: [(tick, world.clone())].into(), inputs: VecDeque::new(), first_input_tick: tick }
+    }
+}
+
 /// Runs a [`Loom`] over a [`World`] at a fixed rate and records it on the Spool.
-pub struct Simulation {
+///
+/// `I` is the Strand that carries the player's input. A game with controls of its own puts its own type here
+/// and reads it in its Wefts. Everything a tick needs from outside the World must be in it, or replays diverge.
+pub struct Simulation<I = InputStrand> {
     pub world: World,
     pub loom: Loom,
     pub paused: bool,
     tick: u64,
     accumulator: f64,
     previous: World,
-    spool: Spool,
+    spool: Spool<I>,
 }
 
-impl Simulation {
+impl<I: Strand + Default> Simulation<I> {
     pub fn new(mut world: World, loom: Loom) -> Self {
-        if world.query::<InputStrand>().next().is_none() {
+        if world.query::<I>().next().is_none() {
             let input = world.spawn();
-            world.weave_strand(input, InputStrand::default());
+            world.weave_strand(input, I::default());
         }
-        let mut sim = Self {
+        Self {
             previous: world.clone(),
+            spool: Spool::starting_at(0, &world),
             world,
             loom,
             paused: false,
             tick: 0,
             accumulator: 0.0,
-            spool: Spool::default(),
-        };
-        sim.restart_spool();
-        sim
+        }
     }
 
     pub fn tick(&self) -> u64 {
@@ -68,11 +74,7 @@ impl Simulation {
     /// Forgets recorded history and starts again from the current World.
     /// Needed whenever the World or its rules change in a way a replay could not repeat.
     pub fn restart_spool(&mut self) {
-        self.spool = Spool {
-            keyframes: [(self.tick, self.world.clone())].into(),
-            inputs: VecDeque::new(),
-            first_input_tick: self.tick,
-        };
+        self.spool = Spool::starting_at(self.tick, &self.world);
         self.previous = self.world.clone();
     }
 
@@ -83,7 +85,10 @@ impl Simulation {
     }
 
     /// Runs as many ticks as `real_seconds` calls for. Returns how many ran.
-    pub fn advance(&mut self, real_seconds: f64, input: InputStrand) -> Result<u32, LoomError> {
+    ///
+    /// Each of them gets a copy of `input`: none on a fast frame, several on a slow one. That suits held keys.
+    /// A one-off order must be sent again after 0 ticks, and numbered so a Weft can ignore a repeat.
+    pub fn advance(&mut self, real_seconds: f64, input: I) -> Result<u32, LoomError> {
         if self.paused {
             return Ok(0);
         }
@@ -92,14 +97,14 @@ impl Simulation {
         let mut ran = 0;
         while self.accumulator >= f64::from(TICK_SECONDS) {
             self.accumulator -= f64::from(TICK_SECONDS);
-            self.step(input)?;
+            self.step(input.clone())?;
             ran += 1;
         }
         Ok(ran)
     }
 
     /// Runs exactly one tick. After an Unweave this Reweaves: the abandoned future is dropped.
-    pub fn step(&mut self, input: InputStrand) -> Result<(), LoomError> {
+    pub fn step(&mut self, input: I) -> Result<(), LoomError> {
         let kept = self.tick - self.spool.first_input_tick;
         self.spool.inputs.truncate(kept as usize);
         while self.spool.keyframes.back().is_some_and(|(t, _)| *t > self.tick) {
@@ -107,7 +112,7 @@ impl Simulation {
         }
 
         self.previous = self.world.clone();
-        self.run(input, false)?;
+        self.run(input.clone(), false)?;
         self.spool.inputs.push_back(input);
         if self.tick.is_multiple_of(KEYFRAME_TICKS) {
             self.spool.keyframes.push_back((self.tick, self.world.clone()));
@@ -122,8 +127,8 @@ impl Simulation {
         Ok(())
     }
 
-    fn run(&mut self, input: InputStrand, replay: bool) -> Result<(), LoomError> {
-        if let Some((_, strand)) = self.world.query_mut::<InputStrand>().next() {
+    fn run(&mut self, input: I, replay: bool) -> Result<(), LoomError> {
+        if let Some((_, strand)) = self.world.query_mut::<I>().next() {
             *strand = input;
         }
         if replay {
@@ -145,7 +150,7 @@ impl Simulation {
         self.tick = *from;
         self.world = world.clone();
         while self.tick < target {
-            let input = self.spool.inputs[(self.tick - self.spool.first_input_tick) as usize];
+            let input = self.spool.inputs[(self.tick - self.spool.first_input_tick) as usize].clone();
             self.run(input, true)?;
         }
         self.previous = self.world.clone();
@@ -195,7 +200,7 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ScenePattern;
+    use crate::{Access, ScenePattern, WeftSystem};
     use glam::Vec3;
 
     fn sim() -> Simulation {
@@ -229,6 +234,59 @@ mod tests {
             sim.step(input(i)).unwrap();
         }
         assert_eq!(sim.world.state_hash(), hashes[200]);
+    }
+
+    /// A game's own input: any number of orders per tick, so it cannot be `Copy`.
+    #[derive(Debug, Clone, Default)]
+    struct Orders(Vec<Vec3>);
+
+    struct ObeyOrders;
+
+    impl WeftSystem for ObeyOrders {
+        fn name(&self) -> &'static str {
+            "obey_orders"
+        }
+
+        fn access(&self) -> Access {
+            Access::new().reads::<Orders>().writes::<Transform>()
+        }
+
+        fn weave(&mut self, world: &mut World, _dt: f32) {
+            let orders = world.query::<Orders>().next().map(|(_, o)| o.0.clone()).unwrap_or_default();
+            for (_, at) in world.query_mut::<Transform>() {
+                for order in &orders {
+                    at.translation = at.translation * 0.5 + *order;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_games_own_input_type_replays_exactly() {
+        let mut world = World::new();
+        let unit = world.spawn();
+        world.weave_strand(unit, Transform::default());
+        let mut loom = Loom::new();
+        loom.add_system(ObeyOrders).unwrap();
+        let mut sim = Simulation::<Orders>::new(world, loom);
+        assert!(sim.world.query::<InputStrand>().next().is_none());
+
+        let orders = |i: u64| Orders((0..i % 4).map(|n| Vec3::new(i as f32, 0.0, n as f32)).collect());
+        let mut hashes = vec![sim.world.state_hash()];
+        for i in 0..100 {
+            sim.step(orders(i)).unwrap();
+            hashes.push(sim.world.state_hash());
+        }
+        assert_ne!(sim.world.get_strand::<Transform>(unit).unwrap().translation, Vec3::ZERO);
+        for target in [0, 1, 29, 30, 31, 77, 100] {
+            sim.unweave_to(target).unwrap();
+            assert_eq!(sim.world.state_hash(), hashes[target as usize], "tick {target}");
+        }
+        sim.unweave_to(50).unwrap();
+        for i in 50..100 {
+            sim.step(orders(i)).unwrap();
+        }
+        assert_eq!(sim.world.state_hash(), hashes[100]);
     }
 
     #[test]
