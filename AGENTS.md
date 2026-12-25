@@ -46,7 +46,7 @@ saan_cli      (The Station)    — CLI toolbelt (`saan init`, `saan inspect`, `s
    - Serializable JSON scene format describing entities and their interwoven strands. Supports hydration into `World` and extraction from `World` back to `.saan`.
 
 4. **`Simulation` (The Spool):**
-   - Steps the World at a fixed 60 ticks per second and records 30 seconds of play. `unweave_to` goes back, `commit_edit` branches from there.
+   - Steps the World at a fixed 60 ticks per second and records 30 seconds of play. `unweave_to` goes back, `commit_edit` branches from there. `Simulation<I>` records a game's own input type; the default is `InputStrand`.
    - All gameplay state must live in the World, with no clocks, unseeded randomness or hash-order iteration in systems, or replays diverge. Playthrough tests compare `World::state_hash`.
 
 5. **`StageStrand`:**
