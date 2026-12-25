@@ -153,7 +153,7 @@ fn on_tick(ctx) {
                 clear_prompt();
                 s.held = 0.0;
             } else {
-                s.held = hold(s.held, pos_of(find(closest)), 2.0, "Hold [H] to wake the lantern", global::WAKE_SECONDS, ctx.dt);
+                s.held = hold(s.held, pos_of(find(closest)), 2.0, "Hold [F] to wake the lantern", global::WAKE_SECONDS, ctx.dt);
                 if s.held >= global::WAKE_SECONDS {
                     s.held = 0.0;
                     s.lantern = closest;
@@ -173,7 +173,7 @@ fn on_tick(ctx) {
             }
         }
         "clear" => {
-            s.held = hold(s.held, pos_of(find(s.lantern)), 2.0, "Hold [H] to light the lantern", global::LIGHT_SECONDS, ctx.dt);
+            s.held = hold(s.held, pos_of(find(s.lantern)), 2.0, "Hold [F] to light the lantern", global::LIGHT_SECONDS, ctx.dt);
             if s.held >= global::LIGHT_SECONDS { s.held = 0.0; s = lantern_lit(s); }
         }
         "warden" => {
@@ -202,7 +202,7 @@ fn on_tick(ctx) {
             }
         }
         "shrine" => {
-            s.held = hold(s.held, vec3(0.0, 2.4, -12.0), 2.4, "Hold [H] to relight the shrine", global::LIGHT_SECONDS, ctx.dt);
+            s.held = hold(s.held, vec3(0.0, 2.4, -12.0), 2.4, "Hold [F] to relight the shrine", global::LIGHT_SECONDS, ctx.dt);
             if s.held >= global::LIGHT_SECONDS {
                 light_lantern(find("moon_shrine"));
                 burst(vec3(0.0, 5.0, -12.0), 1.0, 0.75, 0.35, 60);

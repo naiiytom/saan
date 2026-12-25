@@ -9,7 +9,7 @@ use glam::Vec3;
 use saan_core::{InputStrand, InspectorStrand, NameStrand, ScenePattern, Transform};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -41,12 +41,21 @@ pub fn input_from_keys(held: impl Fn(KeyCode) -> bool) -> InputStrand {
     InputStrand {
         move_axis: Vec3::new(axis(&[KeyD, ArrowRight], &[KeyA, ArrowLeft]), 0.0, axis(&[KeyW, ArrowUp], &[KeyS, ArrowDown])),
         orbit_yaw: axis(&[KeyE], &[KeyQ]) * 1.4,
-        zoom_delta: axis(&[KeyR], &[KeyF]) * 0.8,
+        zoom_delta: axis(&[KeyR], &[KeyV]) * 0.8,
         paused: false,
         attack: any(&[KeyJ, KeyZ]),
         dash: any(&[KeyK, ShiftLeft]),
         cast_spell: any(&[KeyL, KeyX]),
-        interact: any(&[KeyH]),
+        interact: any(&[KeyF, KeyH]),
+    }
+}
+
+/// The action key a mouse button stands in for, so that both are held the same way.
+fn key_for_button(button: MouseButton) -> Option<KeyCode> {
+    match button {
+        MouseButton::Left => Some(KeyCode::KeyJ),
+        MouseButton::Right => Some(KeyCode::KeyL),
+        _ => None,
     }
 }
 
@@ -236,6 +245,14 @@ impl ApplicationHandler for SaanApp {
                     self.pressed_keys.remove(&code);
                 }
             },
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(key) = key_for_button(button) {
+                    match state {
+                        ElementState::Pressed => self.pressed_keys.insert(key),
+                        ElementState::Released => self.pressed_keys.remove(&key),
+                    };
+                }
+            }
             WindowEvent::RedrawRequested => match self.redraw() {
                 Ok(true) => {
                     if let Some(win) = &self.window {
@@ -260,4 +277,20 @@ pub fn run_windowed(pattern: ScenePattern, options: WindowOptions) -> anyhow::Re
     let mut app = SaanApp::new(&pattern, options)?;
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_and_left_hand_keys_reach_every_action() {
+        let left = key_for_button(MouseButton::Left);
+        let right = key_for_button(MouseButton::Right);
+        assert!(input_from_keys(|k| Some(k) == left).attack);
+        assert!(input_from_keys(|k| Some(k) == right).cast_spell);
+        assert!(input_from_keys(|k| k == KeyCode::ShiftLeft).dash);
+        let interact = input_from_keys(|k| k == KeyCode::KeyF);
+        assert!(interact.interact && interact.zoom_delta == 0.0);
+    }
 }

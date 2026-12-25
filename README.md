@@ -38,7 +38,7 @@ cargo run --release -p saan_cli -- edit
 cargo test --workspace
 ```
 
-**Playing:** WASD/arrows move, J/Z attack, K/Shift dash, L/X spirit orb, H talk and light lanterns (hold), Q/E orbit, R/F zoom, Space pause, Esc quit. Tab/F1 opens the Woven Inspector.
+**Playing:** WASD/arrows move, left click (or J/Z) attack, Shift (or K) dash, right click (or L/X) spirit orb, F (or H) talk and light lanterns (hold), Q/E orbit, R/V zoom, Space pause, Esc quit. Tab/F1 opens the Woven Inspector. In the editor's play mode, clicks still select, so attack and cast with the keys.
 
 **Editing:** Tab cycles tools, T the tile type, P paints, 1..3 spawn prefabs, I/J/K/L nudge, D duplicates, Del deletes, Z/Y undo and redo, S saves. Space plays and pauses in place; Esc stops and returns to the scene as you left it.
 
