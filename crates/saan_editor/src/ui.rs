@@ -389,6 +389,12 @@ fn inspector(ui: &mut Ui, state: &mut EditorState, world: &mut World, selected: 
     });
 }
 
+/// Where a world position appears inside the `screen` area of the editor window.
+fn on_screen(at: Vec3, camera: &CameraRig, screen: Rect) -> Option<Pos2> {
+    let pixel = camera.pixel_of(at, Vec2::new(screen.width(), screen.height()))?;
+    Some(Pos2::new(screen.left() + pixel.x, screen.top() + pixel.y))
+}
+
 /// Mouse work in the 3D view: picking, painting, gizmos and the free camera.
 fn viewport(ui: &mut Ui, state: &mut EditorState, world: &mut World) {
     let ctx = ui.ctx().clone();
@@ -398,11 +404,8 @@ fn viewport(ui: &mut Ui, state: &mut EditorState, world: &mut World) {
     let camera = state.camera(world, screen.width() / screen.height().max(1.0));
 
     if let Some(pointer) = response.hover_pos().or_else(|| response.interact_pointer_pos()) {
-        let ndc = Vec2::new(
-            (pointer.x - screen.left()) / screen.width() * 2.0 - 1.0,
-            1.0 - (pointer.y - screen.top()) / screen.height() * 2.0,
-        );
-        let (origin, dir) = EditorState::screen_ray(ndc, &camera);
+        let pixel = Vec2::new(pointer.x - screen.left(), pointer.y - screen.top());
+        let (origin, dir) = camera.ray_at(pixel, Vec2::new(screen.width(), screen.height()));
         state.update_cursor_from_ray(origin, dir);
         if response.clicked() && state.active_tool != EditorTool::TileBrush {
             state.pick_entity_along_ray(origin, dir, world);
@@ -415,15 +418,14 @@ fn viewport(ui: &mut Ui, state: &mut EditorState, world: &mut World) {
     }
     if let Some(selected) = state.selected_entity
         && let Some(at) = world.get_strand::<Transform>(selected).map(|t| t.translation)
-        && let Some(centre) = EditorState::project_world_to_screen(at, &camera, screen)
+        && let Some(centre) = on_screen(at, &camera, screen)
     {
         painter.circle_stroke(centre, 8.0, Stroke::new(2.0, Color32::from_rgb(250, 210, 80)));
         let drag = response.drag_delta();
         let dragged = response.dragged_by(egui::PointerButton::Primary);
         match state.active_tool {
             EditorTool::Move => {
-                let tips = [Vec3::X, Vec3::Y, Vec3::Z]
-                    .map(|axis| EditorState::project_world_to_screen(at + axis * 1.4, &camera, screen));
+                let tips = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| on_screen(at + axis * 1.4, &camera, screen));
                 move_gizmo(&painter, &response, state, world, centre, tips);
             }
             EditorTool::Rotate if dragged => state.rotate_selected(drag.x * 0.01, world),
@@ -471,7 +473,7 @@ fn paint_tiles(
     let half = crate::TILE_SIZE * 0.5;
     let corners: Vec<Pos2> = [(-half, -half), (half, -half), (half, half), (-half, half)]
         .iter()
-        .filter_map(|(dx, dz)| EditorState::project_world_to_screen(centre + Vec3::new(*dx, 0.0, *dz), camera, screen))
+        .filter_map(|(dx, dz)| on_screen(centre + Vec3::new(*dx, 0.0, *dz), camera, screen))
         .collect();
     if let [a, b, c, d] = corners[..] {
         painter.add(egui::Shape::closed_line(vec![a, b, c, d], Stroke::new(2.0, Color32::from_rgb(90, 230, 140))));

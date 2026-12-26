@@ -58,6 +58,7 @@ Saan is developed in structured phases, growing from the core **Loom ECS & 2.5D/
 
 ## After 1.0
 - [x] **Recorded input of any type:** a game puts its own input Strand on the Spool with `Simulation<I>`. Scenes keep `InputStrand`.
+- [x] **A game's own display and pointer:** boxes, text and pictures drawn sharp above the blur with `RenderFrame::display`, and the editor's pointer-to-ground maths opened to games. Enemy health bars now also line up in windows that are not 16:9.
 
 ### Left for after 1.0
 - Warp parent-child hierarchy (`ParentStrand`) and Patterns nested inside Patterns. The slice needed neither.

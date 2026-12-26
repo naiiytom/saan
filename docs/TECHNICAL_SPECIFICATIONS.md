@@ -69,6 +69,8 @@
     5. `Bloom`: five levels down and up.
     6. `TiltFocus`: separable blur by distance from the focus plane.
     7. `CompositeAndHud`: tonemap, colour grade by mood, then the HUD, which stays sharp.
+  - **A game's own display:** a game fills `RenderFrame::display` with `DisplayItem`s (boxes, lines of text and pictures from the `AssetStore`), placed in pixels. They are drawn first to last over the HUD, sharp above the blur. Extraction leaves the list empty.
+  - **The pointer:** `CameraRig::ray_at` turns a pixel into a world-space ray and `CameraRig::pixel_of` turns a point back into a pixel, both for a view of any size. `saan_spatial::ray_ground_intersection` finds where a ray meets level ground, and `ray_intersects_aabb` whether it meets a box. The editor picks and paints with the same functions.
   - Meshes and textures stay on the GPU between frames and are replaced only when their Splint's version or a prop's chips change.
 - **Budget:** 99% of frames under 10 ms at 2560×1440 on an RX 6800 XT and Ryzen 7 5800X, checked with `saan bench`.
 

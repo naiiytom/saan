@@ -1,20 +1,43 @@
-//! The on-screen display: health, lanterns, objective, prompts, dialogue cards and the inspector.
+//! The on-screen display: health, lanterns, objective, prompts, dialogue cards and the inspector,
+//! then whatever a game adds with [`DisplayItem`]s.
+
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use font8x8::legacy::BASIC_LEGACY;
 use glam::Vec2;
 use saan_core::StageStrand;
+use serde::{Deserialize, Serialize};
 
 use crate::RenderFrame;
+
+/// One thing a game draws on the screen, sharp above the blur. Positions and sizes are in pixels,
+/// counted from the top left, and colours are linear red, green, blue and opacity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DisplayItem {
+    Box { at: Vec2, size: Vec2, color: [f32; 4] },
+    /// One line of ASCII. Each character is a square of `8 * scale` pixels; whole scales look sharpest.
+    Text { at: Vec2, scale: f32, color: [f32; 4], text: String },
+    /// The part `uv` (left, top, right and bottom, each from 0 to 1) of an image in the `AssetStore`.
+    Picture { at: Vec2, size: Vec2, texture: String, uv: [f32; 4], tint: [f32; 4] },
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct HudVertex {
     /// Pixels from the top left.
     pub position: [f32; 2],
-    /// Position in the font atlas, or negative for a plain rectangle.
+    /// Position in the batch's picture or the font atlas; negative for a plain rectangle.
     pub uv: [f32; 2],
     pub color: [f32; 4],
+}
+
+/// Neighbouring vertices that are drawn together.
+#[derive(Debug, PartialEq)]
+pub struct HudBatch {
+    /// The image to draw from; `None` for text and plain rectangles.
+    pub picture: Option<String>,
+    pub vertices: Range<u32>,
 }
 
 const GLYPHS_PER_ROW: usize = 16;
@@ -66,24 +89,30 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
 
 struct Canvas {
     out: Vec<HudVertex>,
+    batches: Vec<HudBatch>,
     size: Vec2,
     /// Screen pixels per font pixel.
     scale: f32,
 }
 
 impl Canvas {
-    fn quad(&mut self, at: Vec2, size: Vec2, uv: [Vec2; 2], color: [f32; 4]) {
+    fn quad(&mut self, picture: Option<&str>, at: Vec2, size: Vec2, uv: [Vec2; 2], color: [f32; 4]) {
         let corner = |x: f32, y: f32| HudVertex {
             position: (at + size * Vec2::new(x, y)).to_array(),
             uv: (uv[0] + (uv[1] - uv[0]) * Vec2::new(x, y)).to_array(),
             color,
         };
         let [a, b, c, d] = [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)];
+        let start = self.out.len() as u32;
         self.out.extend([a, b, c, a, c, d]);
+        match self.batches.last_mut() {
+            Some(last) if last.picture.as_deref() == picture => last.vertices.end = start + 6,
+            _ => self.batches.push(HudBatch { picture: picture.map(str::to_string), vertices: start..start + 6 }),
+        }
     }
 
     fn rect(&mut self, at: Vec2, size: Vec2, color: [f32; 4]) {
-        self.quad(at, size, [Vec2::splat(-1.0); 2], color);
+        self.quad(None, at, size, [Vec2::splat(-1.0); 2], color);
     }
 
     fn text(&mut self, at: Vec2, scale: f32, color: [f32; 4], text: &str) {
@@ -92,7 +121,7 @@ impl Canvas {
             let code = if ch.is_ascii() { ch as usize } else { '?' as usize };
             let cell = Vec2::new((code % GLYPHS_PER_ROW) as f32, (code / GLYPHS_PER_ROW) as f32) * 8.0;
             let left = at + Vec2::new(i as f32 * 8.0 * scale, 0.0);
-            self.quad(left, Vec2::splat(8.0 * scale), [cell / atlas, (cell + 8.0) / atlas], color);
+            self.quad(None, left, Vec2::splat(8.0 * scale), [cell / atlas, (cell + 8.0) / atlas], color);
         }
     }
 
@@ -113,23 +142,20 @@ impl Canvas {
     }
 }
 
-/// Lays out the whole HUD for a target of `width` by `height` pixels.
-pub fn layout(frame: &RenderFrame, width: u32, height: u32) -> Vec<HudVertex> {
+/// Lays out the whole HUD, and the game's own display over it, for a target of `width` by `height` pixels.
+pub fn layout(frame: &RenderFrame, width: u32, height: u32) -> (Vec<HudVertex>, Vec<HudBatch>) {
     let size = Vec2::new(width as f32, height as f32);
     let scale = (size.y / 360.0).round().max(1.0);
-    let mut canvas = Canvas { out: Vec::new(), size, scale };
+    let mut canvas = Canvas { out: Vec::new(), batches: Vec::new(), size, scale };
 
     for (at, fraction, team) in &frame.health_bars {
         // Full bars are clutter, and the hero's own is drawn in the corner.
         if *fraction >= 1.0 || *team == 0 {
             continue;
         }
-        let clip = frame.view_proj * at.extend(1.0);
-        if clip.w > 0.1 {
-            let ndc = clip.truncate() / clip.w;
+        if let Some(at) = frame.camera.pixel_of(*at, size) {
             let bar = Vec2::new(22.0, 2.0) * scale;
-            let at = (Vec2::new(ndc.x, -ndc.y) * 0.5 + 0.5) * size - Vec2::new(bar.x * 0.5, 0.0);
-            canvas.bar(at.round(), bar, *fraction, BLOOD);
+            canvas.bar((at - Vec2::new(bar.x * 0.5, 0.0)).round(), bar, *fraction, BLOOD);
         }
     }
 
@@ -144,7 +170,16 @@ pub fn layout(frame: &RenderFrame, width: u32, height: u32) -> Vec<HudVertex> {
     if frame.inspector.as_ref().is_some_and(|i| i.visible) {
         inspector(&mut canvas, frame, margin);
     }
-    canvas.out
+    for item in &frame.display {
+        match item {
+            DisplayItem::Box { at, size, color } => canvas.rect(*at, *size, *color),
+            DisplayItem::Text { at, scale, color, text } => canvas.text(*at, *scale, *color, text),
+            DisplayItem::Picture { at, size, texture, uv: [left, top, right, bottom], tint } => {
+                canvas.quad(Some(texture), *at, *size, [Vec2::new(*left, *top), Vec2::new(*right, *bottom)], *tint);
+            }
+        }
+    }
+    (canvas.out, canvas.batches)
 }
 
 fn stage_hud(canvas: &mut Canvas, stage: &StageStrand, margin: f32) {
@@ -233,6 +268,19 @@ mod tests {
     fn long_lines_wrap_between_words() {
         let lines = wrap("The gloom took the light from this place", 16);
         assert_eq!(lines, ["The gloom took", "the light from", "this place"]);
+    }
+
+    #[test]
+    fn health_bars_follow_their_owner_in_a_tall_window() {
+        let mut frame = crate::RenderLoom::hd2d_pipeline().extract_frame(&saan_core::World::new());
+        let at = glam::Vec3::new(1.5, 1.0, 0.0);
+        frame.health_bars = vec![(at, 0.5, 1)];
+        let (vertices, _) = layout(&frame, 600, 900);
+        frame.camera.aspect_ratio = 600.0 / 900.0;
+        let x = (frame.camera.view_projection_matrix().project_point3(at).x * 0.5 + 0.5) * 600.0;
+        // The first two corners are the ends of the bar's border.
+        let middle = (vertices[0].position[0] + vertices[1].position[0]) * 0.5;
+        assert!((middle - x).abs() <= 1.0, "{middle} is not {x}");
     }
 
     #[test]

@@ -15,8 +15,9 @@ use crate::draw::{build_geometry, DrawList, GeometryKey, Instance, MaterialKey, 
 use crate::hud::{self, HudVertex};
 use crate::RenderFrame;
 
-const SCENE_WGSL: &str = include_str!("shaders/scene.wgsl");
-const POST_WGSL: &str = include_str!("shaders/post.wgsl");
+// The shared part comes last, so that errors name the right line.
+const SCENE_WGSL: &str = concat!(include_str!("shaders/scene.wgsl"), include_str!("shaders/crisp.wgsl"));
+const POST_WGSL: &str = concat!(include_str!("shaders/post.wgsl"), include_str!("shaders/crisp.wgsl"));
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -195,6 +196,7 @@ struct Pipelines {
     blur_y: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     hud: wgpu::RenderPipeline,
+    picture: wgpu::RenderPipeline,
 }
 
 /// Draws [`RenderFrame`]s into any texture view.
@@ -301,6 +303,15 @@ impl SceneRenderer {
         };
         let additive = wgpu::BlendState { color: additive, alpha: additive };
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let hud_buffers = [hud_vertex_layout()];
+        let hud = PipelineSpec {
+            vertex: "vs_hud",
+            fragment: "fs_hud",
+            buffers: &hud_buffers,
+            target: Some(target_format),
+            blend: alpha,
+            ..screen
+        };
         let pipelines = Pipelines {
             shadow: make(PipelineSpec {
                 vertex: "vs_shadow",
@@ -319,14 +330,8 @@ impl SceneRenderer {
             blur_x: make(PipelineSpec { fragment: "fs_blur_x", ..screen }),
             blur_y: make(PipelineSpec { fragment: "fs_blur_y", ..screen }),
             composite: make(PipelineSpec { fragment: "fs_composite", target: Some(target_format), ..screen }),
-            hud: make(PipelineSpec {
-                vertex: "vs_hud",
-                fragment: "fs_hud",
-                buffers: &[hud_vertex_layout()],
-                target: Some(target_format),
-                blend: alpha,
-                ..screen
-            }),
+            hud: make(hud),
+            picture: make(PipelineSpec { fragment: "fs_picture", ..hud }),
         };
 
         let buffer = |label: &str, size: usize| {
@@ -551,6 +556,22 @@ impl SceneRenderer {
         self.materials.insert(key.clone(), (versions, group));
     }
 
+    fn picture_group(&self, picture: &wgpu::TextureView) -> wgpu::BindGroup {
+        bind(
+            &self.device,
+            &self.post_layout,
+            &[
+                self.post_uniforms.as_entire_binding(),
+                wgpu::BindingResource::Sampler(&self.smooth_sampler),
+                view(picture),
+                view(&self.black),
+                view(&self.black),
+                // The layout asks for a depth map, which pictures do not use.
+                view(&self.shadow_map),
+            ],
+        )
+    }
+
     fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, instances: &wgpu::Buffer, batches: &[Batch]) {
         pass.set_vertex_buffer(1, instances.slice(..));
         for batch in batches {
@@ -623,6 +644,11 @@ impl SceneRenderer {
         let revealed = vec![255u8; (FOW_SIZE * FOW_SIZE) as usize];
         write_pixels(&self.queue, &self.fow_texture, hidden.unwrap_or(&revealed), [FOW_SIZE; 2], 1);
 
+        let (hud, hud_batches) = hud::layout(frame, size[0], size[1]);
+        for id in hud_batches.iter().filter_map(|b| b.picture.as_ref()) {
+            self.ensure_texture(id, wgpu::TextureFormat::Rgba8UnormSrgb, assets);
+        }
+
         let Some(targets) = &self.targets else {
             return;
         };
@@ -688,15 +714,21 @@ impl SceneRenderer {
         screen("6_TiltFocus y", &p.blur_y, &targets.blur[1], &targets.defocus[0], clear);
         screen("7_Composite", &p.composite, &targets.composite, output, clear);
 
-        let hud = hud::layout(frame, size[0], size[1]);
         if !hud.is_empty() {
             let vertices = vertex_buffer(&self.device, bytemuck::cast_slice(&hud));
             let mut pass = begin(encoder, "7_Hud", Some((output, wgpu::LoadOp::Load)), None);
             pass.set_viewport(x, y, width, height, 0.0, 1.0);
-            pass.set_pipeline(&p.hud);
-            pass.set_bind_group(0, &self.hud_group, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..hud.len() as u32, 0..1);
+            for batch in hud_batches {
+                if let Some(picture) = batch.picture.and_then(|id| self.textures.get(&id)) {
+                    pass.set_pipeline(&p.picture);
+                    pass.set_bind_group(0, &self.picture_group(&picture.view), &[]);
+                } else {
+                    pass.set_pipeline(&p.hud);
+                    pass.set_bind_group(0, &self.hud_group, &[]);
+                }
+                pass.draw(batch.vertices, 0..1);
+            }
         }
     }
 }
