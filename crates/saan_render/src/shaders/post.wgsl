@@ -120,7 +120,7 @@ fn fs_composite(in: ScreenOut) -> @location(0) vec4<f32> {
 
 struct HudIn {
     @location(0) position: vec2<f32>, // pixels from the top left
-    @location(1) uv: vec2<f32>,       // negative for a plain rectangle
+    @location(1) uv: vec2<f32>,       // negative for a plain rectangle, except in pictures
     @location(2) color: vec4<f32>,
 };
 
@@ -142,4 +142,10 @@ fn fs_hud(in: HudOut) -> @location(0) vec4<f32> {
     let glyph = textureLoad(source, vec2<i32>(clamp(in.uv * size, vec2<f32>(0.0), size - 1.0)), 0).r;
     let coverage = select(glyph, 1.0, in.uv.x < 0.0);
     return vec4<f32>(encode(in.color.rgb), in.color.a * coverage);
+}
+
+@fragment
+fn fs_picture(in: HudOut) -> @location(0) vec4<f32> {
+    let color = textureSample(source, smooth_sampler, crisp_uv(in.uv, vec2<f32>(textureDimensions(source)))) * in.color;
+    return vec4<f32>(encode(color.rgb), color.a);
 }

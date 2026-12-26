@@ -103,6 +103,15 @@ pub fn ray_intersects_aabb(origin: Vec3, dir: Vec3, max_dist: f32, min: Vec3, ma
     Some(tmin)
 }
 
+/// Where a world-space ray `(origin, dir)` meets the horizontal plane `y = plane_y`.
+pub fn ray_ground_intersection(origin: Vec3, dir: Vec3, plane_y: f32) -> Option<Vec3> {
+    if dir.y.abs() < 1e-5 {
+        return None;
+    }
+    let t = (plane_y - origin.y) / dir.y;
+    (t >= 0.0).then(|| origin + dir * t)
+}
+
 /// Computes the minimum translation vector (MTV) in XZ or step-up in Y to separate a dynamic ` (dyn_min, dyn_max)`
 /// AABB from a static `(stat_min, stat_max)` AABB.
 pub fn resolve_aabb_vs_static(
@@ -623,6 +632,28 @@ mod tests {
         assert_eq!(ground_speed(&world, Vec3::X, 1), 0.6);
         assert_eq!(ground_speed(&world, Vec3::X, 0), 1.0);
         assert_eq!(ground_speed(&world, Vec3::X * 5.0, 1), 1.0);
+    }
+
+    #[test]
+    fn the_pointer_finds_the_ground_in_any_window_shape_and_projection() {
+        let diorama = CameraRig::default();
+        let flat = CameraRig { projection: CameraProjection::Orthographic { vertical_size: 12.0 }, ..diorama };
+        for camera in [diorama, flat] {
+            for size in [glam::vec2(1280.0, 720.0), glam::vec2(600.0, 900.0)] {
+                let (origin, dir) = camera.ray_at(size * 0.5, size);
+                let ahead = ray_ground_intersection(origin, dir, camera.target.y).unwrap();
+                assert!(ahead.distance(camera.target) < 0.01, "the middle of the view is what the camera looks at");
+
+                let pixel = size * glam::vec2(0.2, 0.8);
+                let (origin, dir) = camera.ray_at(pixel, size);
+                let ground = ray_ground_intersection(origin, dir, 0.5).unwrap();
+                assert!((ground.y - 0.5).abs() < 0.01 && ground.x < 0.0 && ground.z > ahead.z);
+                assert!(camera.pixel_of(ground, size).unwrap().distance(pixel) < 0.1);
+            }
+        }
+        assert_eq!(ray_ground_intersection(Vec3::Y, Vec3::Y, 0.0), None, "looking at the sky");
+        let behind = diorama.eye + (diorama.eye - diorama.target);
+        assert_eq!(diorama.pixel_of(behind, glam::vec2(1280.0, 720.0)), None);
     }
 
     #[test]

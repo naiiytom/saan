@@ -12,7 +12,6 @@ mod ui;
 
 use std::path::PathBuf;
 
-use egui::{Pos2, Rect};
 use glam::{Quat, Vec2, Vec3, Vec4};
 use saan_asset::AssetStore;
 use saan_core::{
@@ -20,7 +19,7 @@ use saan_core::{
     InputStrand, LoomError, Material3D, Mesh3D, MeshPrimitive, NameStrand, ParticleEmitter3D, PatternLibrary,
     PointLight, ScenePattern, Simulation, Sprite25D, StageStrand, Transform, Velocity, World,
 };
-use saan_spatial::{height_at, ray_intersects_aabb, TileType};
+use saan_spatial::{height_at, ray_ground_intersection, ray_intersects_aabb, TileType};
 
 pub use app::{run_editor, EditorOptions, SaanEditorApp};
 pub use ui::build_editor_ui;
@@ -462,35 +461,6 @@ impl EditorState {
 
     // ---- Viewport maths
 
-    /// Unprojects normalized device coordinates `ndc` in `[-1.0, 1.0]` (`+Y` up) into a world-space `(origin, dir)` ray.
-    pub fn screen_ray(ndc: Vec2, camera: &CameraRig) -> (Vec3, Vec3) {
-        let inv_vp = camera.view_projection_matrix().inverse();
-        let near = inv_vp.project_point3(Vec3::new(ndc.x, ndc.y, 0.0));
-        let far = inv_vp.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
-        (near, (far - near).normalize_or_zero())
-    }
-
-    /// Intersects a world-space ray `(origin, dir)` with the horizontal plane `y = plane_y`.
-    pub fn ray_ground_intersection(origin: Vec3, dir: Vec3, plane_y: f32) -> Option<Vec3> {
-        if dir.y.abs() < 1e-5 {
-            return None;
-        }
-        let t = (plane_y - origin.y) / dir.y;
-        (t >= 0.0).then(|| origin + dir * t)
-    }
-
-    /// Projects a 3D world position onto 2D screen coordinates inside `viewport_rect`.
-    pub fn project_world_to_screen(world_pos: Vec3, camera: &CameraRig, viewport_rect: Rect) -> Option<Pos2> {
-        let clip = camera.view_projection_matrix() * world_pos.extend(1.0);
-        if clip.w <= 0.05 {
-            return None;
-        }
-        let ndc = clip.truncate() / clip.w;
-        let x = viewport_rect.left() + (ndc.x * 0.5 + 0.5) * viewport_rect.width();
-        let y = viewport_rect.top() + (0.5 - ndc.y * 0.5) * viewport_rect.height();
-        Some(Pos2::new(x, y))
-    }
-
     /// Picks the closest selectable entity intersected by the 3D ray `(origin, dir)`.
     pub fn pick_entity_along_ray(&mut self, origin: Vec3, dir: Vec3, world: &World) -> Option<EntityId> {
         let mut best: Option<(EntityId, f32)> = None;
@@ -529,7 +499,7 @@ impl EditorState {
 
     /// Updates cursor ground intersection and grid coordinates from a ray.
     pub fn update_cursor_from_ray(&mut self, origin: Vec3, dir: Vec3) -> Option<Vec3> {
-        let hit = Self::ray_ground_intersection(origin, dir, self.brush_elevation)?;
+        let hit = ray_ground_intersection(origin, dir, self.brush_elevation)?;
         self.cursor_world_pos = hit;
         self.brush_grid_pos = ((hit.x / TILE_SIZE).floor() as i32, (hit.z / TILE_SIZE).floor() as i32);
         Some(hit)

@@ -12,6 +12,7 @@ pub mod session;
 pub mod window;
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+pub use hud::DisplayItem;
 use petgraph::algo::toposort;
 use petgraph::graph::DiGraph;
 use saan_core::{
@@ -87,6 +88,8 @@ pub struct RenderFrame {
     pub stage: Option<StageStrand>,
     /// Remaining camera shake in metres.
     pub shake: f32,
+    /// What the game itself draws on the screen, over the HUD, first to last. Extraction leaves it empty.
+    pub display: Vec<DisplayItem>,
 }
 
 /// Node in the Render Graph ("Render Loom").
@@ -310,6 +313,7 @@ impl RenderLoom {
             mood,
             stage,
             shake: world.query::<CameraFollow>().map(|(_, f)| f.shake).fold(0.0, f32::max),
+            display: Vec::new(),
         }
     }
 }

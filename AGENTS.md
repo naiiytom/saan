@@ -58,7 +58,9 @@ saan_cli      (The Station)    — CLI toolbelt (`saan init`, `saan inspect`, `s
    - Unifies 2D sprites (`Sprite25D` with billboard modes: `WorldPlane`, `CylindricalY`, `Spherical`, normal maps, depth offset, and shadow casting) and 3D geometry (`Mesh3D`, `Material3D`) in a single depth-buffered pipeline.
 2. **Tactical Rendering Loom:**
    - Built-in render passes woven as a DAG:
-     shadow map → water mirror → interlaced meshes and sprites → water and glow → bloom → tilt focus → composite (tonemap, grade, HUD). The HUD is drawn after the blur, so it stays sharp.
+     shadow map → water mirror → interlaced meshes and sprites → water and glow → bloom → tilt focus → composite (tonemap, grade, HUD). The HUD is drawn after the blur, so it stays sharp. A game adds its own boxes, text and pictures over it with `RenderFrame::display`.
+3. **Pointer:**
+   - `CameraRig::ray_at` and `CameraRig::pixel_of` (`saan_core`) convert between pixels and the world; `ray_ground_intersection` and `ray_intersects_aabb` (`saan_spatial`) find what a ray meets. The editor uses the same functions.
 
 ## CLI Commands (`saan_cli`)
 

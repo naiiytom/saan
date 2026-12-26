@@ -379,6 +379,27 @@ impl CameraRig {
     pub fn view_projection_matrix(&self) -> Mat4 {
         self.projection_matrix() * self.view_matrix()
     }
+
+    /// This camera shaped to a view of `size` pixels, as the renderer draws it.
+    fn shaped(&self, size: Vec2) -> Mat4 {
+        Self { aspect_ratio: size.x / size.y.max(1.0), ..*self }.view_projection_matrix()
+    }
+
+    /// The world-space `(origin, direction)` ray under `pixel`, counted from the top left of a view of `size` pixels.
+    pub fn ray_at(&self, pixel: Vec2, size: Vec2) -> (Vec3, Vec3) {
+        let ndc = (pixel / size * 2.0 - 1.0) * Vec2::new(1.0, -1.0);
+        let unproject = self.shaped(size).inverse();
+        let near = unproject.project_point3(ndc.extend(0.0));
+        let far = unproject.project_point3(ndc.extend(1.0));
+        (near, (far - near).normalize_or_zero())
+    }
+
+    /// The pixel at which `point` appears in a view of `size` pixels, or `None` if it is behind the camera.
+    pub fn pixel_of(&self, point: Vec3, size: Vec2) -> Option<Vec2> {
+        let clip = self.shaped(size) * point.extend(1.0);
+        let ndc = clip.truncate().truncate() / clip.w;
+        (clip.w > 0.05).then(|| (ndc * Vec2::new(0.5, -0.5) + 0.5) * size)
+    }
 }
 
 /// Makes a [`CameraRig`] follow a named Warp, keeping its own viewing angle and distance.
